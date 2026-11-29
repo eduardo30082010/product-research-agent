@@ -7,15 +7,13 @@ strings; records are stored as pydantic JSON.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
@@ -176,24 +174,14 @@ def load_fx(conn: sqlite3.Connection, run_id: int) -> float | None:
 
 # --- stage items ---
 
-def _canonical(value: Any) -> Any:
-    """A JSON-ready form whose text does not depend on set iteration order."""
-    if isinstance(value, BaseModel):
-        return _canonical(value.model_dump(mode="python"))
-    if isinstance(value, dict):
-        return {str(k): _canonical(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_canonical(v) for v in value]
-    if isinstance(value, (set, frozenset)):
-        items = [_canonical(v) for v in value]
-        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True, default=str))
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    return value
-
-
 def item_id_of(item: BaseModel) -> str:
-    """The item's `id`; else `candidate.id:country`; else a stable hash of its content."""
+    """The item's `id`, else `candidate.id:country`.
+
+    Raises TypeError for an item with neither. Ids are never guessed from
+    content: two work items with equal results (say, two failed researches)
+    would get one id and merge. Save such results with explicit `ids` taken
+    from the work item, e.g. `item_id_of(shortlist_item)`.
+    """
     ident = getattr(item, "id", None)
     if ident is not None:
         return str(ident)
@@ -202,15 +190,37 @@ def item_id_of(item: BaseModel) -> str:
     candidate_id = getattr(candidate, "id", None)
     if candidate_id is not None and country is not None:
         return f"{candidate_id}:{country}"
-    payload = json.dumps(
-        [type(item).__name__, _canonical(item)], sort_keys=True, default=str, ensure_ascii=False
+    raise TypeError(
+        f"{type(item).__name__} has no `id` and no `candidate` + `country`; "
+        "pass explicit ids to save_items"
     )
-    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def save_items(conn: sqlite3.Connection, run_id: int, stage: str, items: list[BaseModel]) -> None:
-    """Checkpoint items for a stage. Saving an item id again replaces it in place."""
-    rows = [(run_id, stage, item_id_of(item), item.model_dump_json()) for item in items]
+def save_items(
+    conn: sqlite3.Connection,
+    run_id: int,
+    stage: str,
+    items: list[BaseModel],
+    *,
+    ids: list[str] | None = None,
+) -> None:
+    """Checkpoint items for a stage. Saving an item id again replaces it in place.
+
+    `ids` names each item, in order; without it each id comes from
+    `item_id_of`. A stage whose results carry no id (Research, Verdict,
+    wrappers) passes the id of the work item each result belongs to, so
+    `done_ids` on resume matches the work items still to do.
+    """
+    if ids is None:
+        keys = [item_id_of(item) for item in items]
+    else:
+        keys = [str(ident) for ident in ids]
+        if len(keys) != len(items):
+            raise ValueError(f"{len(keys)} ids for {len(items)} items")
+    if len(set(keys)) != len(keys):
+        dupes = sorted({k for k in keys if keys.count(k) > 1})
+        raise ValueError(f"duplicate item ids in one save: {dupes}")
+    rows = [(run_id, stage, key, item.model_dump_json()) for key, item in zip(keys, items)]
     with conn:
         conn.executemany(
             "INSERT INTO stage_items (run_id, stage, item_id, json) VALUES (?, ?, ?, ?) "

@@ -1,7 +1,4 @@
-import os
 import sqlite3
-import subprocess
-import sys
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -35,6 +32,7 @@ from pra.models import (
     Pick,
     Research,
     ScoreBreakdown,
+    ShortlistItem,
     Signals,
     SupplierOffer,
     Verdict,
@@ -198,26 +196,71 @@ def test_resave_replaces_and_keeps_order(tmp_path):
     assert [x.id for x in loaded] == ["aaa", "bbb"] and loaded[0].name == "New"
 
 
+def shortlist_item(cid: str = "abc123", country: str = "US") -> ShortlistItem:
+    p = pick(cid, country)
+    return ShortlistItem(
+        candidate=p.candidate, country=p.country, offer=p.offer, freight=p.freight,
+        economics=p.economics, signals=p.signals, prescore=70.0,
+    )
+
+
 def test_item_id_rules():
     assert item_id_of(cand("aaa")) == "aaa"
     assert item_id_of(pick("abc123", "BR")) == "abc123:BR"
-    v = Verdict(candidate_id="aaa", keep=True, reason="ok")
-    assert item_id_of(v) == item_id_of(Verdict(candidate_id="aaa", keep=True, reason="ok"))
-    assert item_id_of(v) != item_id_of(Verdict(candidate_id="aaa", keep=False, reason="ok"))
+    assert item_id_of(shortlist_item("abc123", "US")) == "abc123:US"
 
 
-def test_item_id_hash_stable_across_processes():
-    """A resumed run is a new process with a new string hash seed; ids must not change."""
-    code = (
-        "from pra.db import item_id_of; from pra.models import Signals; "
-        "print(item_id_of(Signals(providers={f'p{i}' for i in range(30)})))"
-    )
-    ids = set()
-    for seed in ("1", "2", "3"):
-        env = {**os.environ, "PYTHONHASHSEED": seed}
-        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
-        ids.add(out.stdout.strip())
-    assert len(ids) == 1
+@pytest.mark.parametrize(
+    "item",
+    [Research(), Verdict(candidate_id="aaa", keep=True, reason="ok"), Signals(store_count=3)],
+)
+def test_item_without_id_has_no_guessed_id(item):
+    """Ids are never guessed from content: equal content would merge distinct work items."""
+    with pytest.raises(TypeError):
+        item_id_of(item)
+
+
+def test_save_items_without_id_needs_explicit_ids(tmp_path):
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
+    with pytest.raises(TypeError):
+        save_items(c, r.id, "research", [Research(risk_flags=["research failed"])])
+    assert done_ids(c, r.id, "research") == set()
+
+
+def test_equal_items_with_explicit_ids_kept_apart(tmp_path):
+    """Two failed researches have equal content; each must stay its own row."""
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
+    failed = [Research(risk_flags=["research failed"]), Research(risk_flags=["research failed"])]
+    save_items(c, r.id, "research", failed, ids=["a:US", "b:BR"])
+    assert load_items(c, r.id, "research", Research) == failed
+    assert done_ids(c, r.id, "research") == {"a:US", "b:BR"}
+
+
+def test_resumed_stage_finds_done_work_items(tmp_path):
+    """Review Focus 2: ids come from the work item, so a resume can skip what is done."""
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
+    shortlist = [shortlist_item("aaa", "US"), shortlist_item("aaa", "BR"), shortlist_item("bbb", "US")]
+    save_items(c, r.id, "research", [Research(), Research()],
+               ids=[item_id_of(s) for s in shortlist[:2]])
+    done = done_ids(c, r.id, "research")
+    assert [s for s in shortlist if item_id_of(s) not in done] == [shortlist[2]]
+
+
+def test_explicit_ids_must_match_items(tmp_path):
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
+    with pytest.raises(ValueError):
+        save_items(c, r.id, "research", [Research(), Research()], ids=["a:US"])
+    with pytest.raises(ValueError):
+        save_items(c, r.id, "research", [Research(), Research()], ids=["a:US", "a:US"])
+    assert done_ids(c, r.id, "research") == set()
+
+
+def test_duplicate_derived_ids_in_one_save_rejected(tmp_path):
+    """Two items with one id in a single save would silently merge; refuse instead."""
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
+    with pytest.raises(ValueError):
+        save_items(c, r.id, "shortlist", [pick("abc", "US"), pick("abc", "US")])
+    assert done_ids(c, r.id, "shortlist") == set()
 
 
 def test_same_candidate_two_countries_kept_apart(tmp_path):
@@ -234,7 +277,7 @@ class Wrapped(BaseModel):
 def test_nested_sets_roundtrip(tmp_path):
     c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
     w = Wrapped(signals=Signals(providers={"cj", "youtube"}, first_seen=date(2026, 9, 1)))
-    save_items(c, r.id, "signals", [w])
+    save_items(c, r.id, "signals", [w], ids=["abc:US"])
     assert load_items(c, r.id, "signals", Wrapped) == [w]
 
 
