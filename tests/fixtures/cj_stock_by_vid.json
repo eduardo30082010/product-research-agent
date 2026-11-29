@@ -1,0 +1,36 @@
+{
+  "code": 200,
+  "result": true,
+  "message": "Success",
+  "data": [
+    {
+      "vid": "D4057F56-3F09-4541-8461-9D76D014846D",
+      "areaId": "1",
+      "areaEn": "China Warehouse",
+      "countryCode": "CN",
+      "storageNum": 10877,
+      "totalInventoryNum": 10877,
+      "cjInventoryNum": 700,
+      "factoryInventoryNum": 10177,
+      "stock": [
+        {
+          "stockId": "{6709CCD7-0DC7-43B1-B310-17AB499E9B0A}",
+          "inventory": 0,
+          "factoryInventory": 11092
+        }
+      ]
+    },
+    {
+      "vid": "D4057F56-3F09-4541-8461-9D76D014846D",
+      "areaId": "2",
+      "areaEn": "US Warehouse",
+      "countryCode": "US",
+      "storageNum": 36,
+      "totalInventoryNum": 36,
+      "cjInventoryNum": 36,
+      "factoryInventoryNum": 0,
+      "stock": null
+    }
+  ],
+  "requestId": "bcde45ac-da31-4fc7-a05e-e3b23a1e6694"
+}
