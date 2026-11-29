@@ -5,6 +5,7 @@ import pytest
 from pra.models import Economics, Freight, Research, ScoreBreakdown, Signals, SupplierOffer
 from pra.scoring import (
     assign_list,
+    youtube_capped,
     breakdown,
     competition_score,
     confidence,
@@ -17,6 +18,7 @@ from pra.scoring import (
 )
 
 TODAY = date(2026, 11, 29)
+CM = "competitor_median"
 
 
 def econ(margin=0.5, price_source="competitor_median"):
@@ -129,30 +131,30 @@ def test_breakdown_before_and_after_research():
 # --- lists ---
 
 def test_proven():
-    assert assign_list(sig([5, 4, 3, 3]), TODAY) == "proven"
+    assert assign_list(sig([5, 4, 3, 3]), TODAY, price_source=CM) == "proven"
 
 
 def test_not_proven_when_one_quarter_thin():
-    assert assign_list(sig([5, 4, 3, 2]), TODAY) is None
+    assert assign_list(sig([5, 4, 3, 2]), TODAY, price_source=CM) is None
 
 
 def test_not_proven_with_one_provider():
-    assert assign_list(sig([5, 4, 3, 3], providers=["youtube"]), TODAY) is None
+    assert assign_list(sig([5, 4, 3, 3], providers=["youtube"]), TODAY, price_source=CM) is None
 
 
 def test_emerging():
     first = TODAY - timedelta(days=90)
-    assert assign_list(sig([8, 0, 0, 0], first_seen=first), TODAY) == "emerging"
+    assert assign_list(sig([8, 0, 0, 0], first_seen=first), TODAY, price_source=CM) == "emerging"
 
 
 def test_not_emerging_when_too_small_or_too_old():
-    assert assign_list(sig([2, 0, 0, 0], first_seen=TODAY - timedelta(days=30)), TODAY) is None
-    assert assign_list(sig([8, 0, 0, 0], first_seen=TODAY - timedelta(days=91)), TODAY) is None
-    assert assign_list(sig([8, 0, 0, 0], first_seen=None), TODAY) is None
+    assert assign_list(sig([2, 0, 0, 0], first_seen=TODAY - timedelta(days=30)), TODAY, price_source=CM) is None
+    assert assign_list(sig([8, 0, 0, 0], first_seen=TODAY - timedelta(days=91)), TODAY, price_source=CM) is None
+    assert assign_list(sig([8, 0, 0, 0], first_seen=None), TODAY, price_source=CM) is None
 
 
 def test_no_list_without_youtube_evidence():
-    assert assign_list(sig(None, providers=["cj", "ml", "stores"], first_seen=TODAY), TODAY) is None
+    assert assign_list(sig(None, providers=["cj", "ml", "stores"], first_seen=TODAY), TODAY, price_source=CM) is None
 
 
 def test_fallback_price_never_proven():
@@ -164,12 +166,65 @@ def test_fallback_price_never_proven():
 # --- confidence ---
 
 def test_confidence():
-    assert confidence({"cj", "youtube"}) == "medium"
-    assert confidence({"cj", "youtube", "mercadolivre"}) == "high"
-    assert confidence({"cj"}) == "low"
-    assert confidence(set()) == "low"
-    assert confidence({"CJ", "cj", " "}) == "low"
+    assert confidence({"cj", "youtube"}, price_source=CM) == "medium"
+    assert confidence({"cj", "youtube", "mercadolivre"}, price_source=CM) == "high"
+    assert confidence({"cj"}, price_source=CM) == "low"
+    assert confidence(set(), price_source=CM) == "low"
+    assert confidence({"CJ", "cj", " "}, price_source=CM) == "low"
 
 
 def test_fallback_price_is_low_confidence():
     assert confidence({"cj", "youtube", "mercadolivre"}, price_source="fallback") == "low"
+
+
+# --- review finding: price source must be passed, never defaulted ---
+
+def test_assign_list_requires_price_source():
+    # A caller that leaves out the price source must fail loudly, not skip the
+    # spec 14 rule (fallback price only in Emerging).
+    with pytest.raises(TypeError):
+        assign_list(sig([5, 4, 3, 3], providers=["cj", "youtube", "stores"]), TODAY)
+    with pytest.raises(ValueError):
+        assign_list(sig([5, 4, 3, 3]), TODAY, price_source=None)
+
+
+def test_confidence_requires_price_source():
+    with pytest.raises(TypeError):
+        confidence({"cj", "youtube", "stores"})
+    with pytest.raises(ValueError):
+        confidence({"cj", "youtube", "stores"}, price_source=None)
+
+
+# --- review finding: YouTube counts stop at the 50-result cap ---
+# A count of 50 means "50 or more", so growth from capped counts is only a bound.
+
+THREE = ("cj", "youtube", "stores")
+
+
+def test_capped_counts_are_not_read_as_flat_growth():
+    # [50, 50, 50, 50]: growth is unknown, not 1.0, so it earns no growth points
+    assert demand_score(sig([50, 50, 50, 50])) == pytest.approx(6.0)
+    assert assign_list(sig([50, 50, 50, 50], providers=THREE), TODAY, price_source=CM) is None
+    # one fewer video in the oldest quarter does not make growth measurable
+    assert assign_list(sig([50, 50, 50, 49], providers=THREE), TODAY, price_source=CM) is None
+    assert demand_score(sig([50, 50, 50, 49])) == pytest.approx(6.0)
+
+
+def test_capped_newest_quarter_is_a_lower_bound():
+    # Q0 >= 50 against older quarters below the cap: growth is at least 50 / 20 = 2.5
+    assert assign_list(sig([50, 30, 20, 10], providers=THREE), TODAY, price_source=CM) == "proven"
+    assert demand_score(sig([50, 30, 20, 10])) == pytest.approx(10.0)
+    # growth at least 50 / 49 > 1.0 is still proven growth
+    assert assign_list(sig([50, 49, 49, 49]), TODAY, price_source=CM) == "proven"
+
+
+def test_capped_older_quarter_with_lower_newest_is_not_rising():
+    # Q1 >= 50 and Q0 = 45: growth cannot be shown, so not proven
+    assert assign_list(sig([45, 50, 10, 10], providers=THREE), TODAY, price_source=CM) is None
+
+
+def test_youtube_capped_flag():
+    assert youtube_capped(sig([50, 50, 50, 50])) is True
+    assert youtube_capped(sig([5, 50, 3, 3])) is True
+    assert youtube_capped(sig([49, 49, 49, 49])) is False
+    assert youtube_capped(sig(None)) is False
