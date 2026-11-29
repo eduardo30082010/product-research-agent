@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Product research {{ date }}</title>
+<style>
+:root {
+  --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1b; --muted: #62625e; --line: #deddd8;
+  --accent: #2f5d50; --note-bg: #fbf3df; --note-line: #e3c77a; --warn: #8a3b1e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615; --card: #1f1f1d; --ink: #ebeae6; --muted: #a3a29c; --line: #34342f;
+    --accent: #8cc4b0; --note-bg: #2c2717; --note-line: #7a6630; --warn: #e3997a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 1.7rem; margin: 0 0 4px; }
+h2 { font-size: 1.35rem; margin: 40px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); }
+h3 { font-size: 1.1rem; margin: 24px 0 8px; color: var(--accent); }
+h4 { font-size: 1.05rem; margin: 0; }
+h5 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 4px; }
+p { margin: 4px 0; }
+a { color: var(--accent); overflow-wrap: anywhere; }
+.lede, .meta, .sub { color: var(--muted); }
+.meta { font-size: .9rem; }
+.note { background: var(--note-bg); border-left: 4px solid var(--note-line); padding: 8px 12px; margin: 8px 0 12px; }
+.pick { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 12px 0; }
+.pick-head { display: flex; gap: 12px; align-items: flex-start; }
+.pick-head img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.why { margin: 10px 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+caption { text-align: left; font-weight: 600; padding: 4px 0; }
+th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.strong th, tr.strong td { font-weight: 700; }
+.risks li { color: var(--warn); }
+.evidence { font-size: .9rem; padding-left: 18px; }
+.table-wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Product research report</h1>
+  <p class="lede">Week of {{ date }}. Every number is computed by code from the linked sources and dated. Missing values show as "unknown".</p>
+</header>
+
+{% for c in countries %}
+<section class="country">
+  <h2>{{ c.name }} ({{ c.currency }})</h2>
+  {% for l in c.lists %}
+  <section class="list">
+    <h3>{{ l.title }}</h3>
+    {% if l.note %}
+    <div class="note">
+      {% for line in l.note %}
+      <p>{{ line }}</p>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% for p in l.picks %}
+    <article class="pick">
+      <div class="pick-head">
+        {% if p.photo_href %}<img src="{{ p.photo_href }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+        <div>
+          <h4>{{ loop.index }}. {{ p.name }}</h4>
+          <p class="meta">{{ p.category }} · Score {{ p.total }} of 100 · Confidence: {{ p.confidence }}</p>
+        </div>
+      </div>
+      <p class="why">{{ p.why }}</p>
+      <div class="grid">
+        <table>
+          <caption>Unit economics</caption>
+          <tr><th>Selling price</th><td class="num">{{ p.price }}</td></tr>
+          <tr><td colspan="2" class="sub">{{ p.price_note }}</td></tr>
+          {% for label, value in p.costs %}
+          <tr{% if label == "Landed cost" %} class="strong"{% endif %}><th>{{ label }}</th><td class="num">{{ value }}</td></tr>
+          {% endfor %}
+          <tr class="strong"><th>Profit per order</th><td class="num">{{ p.profit }}</td></tr>
+          <tr><th>Margin</th><td class="num">{{ p.margin }}</td></tr>
+          <tr><th>Break-even ROAS</th><td class="num">{{ p.roas }}</td></tr>
+        </table>
+        <table>
+          <caption>Score breakdown (each part 0 to 10)</caption>
+          {% for label, value in p.scores %}
+          <tr><th>{{ label }}</th><td class="num">{{ value }}</td></tr>
+          {% endfor %}
+          <tr class="strong"><th>Total (0 to 100)</th><td class="num">{{ p.total }}</td></tr>
+        </table>
+        <table>
+          <caption>Signals</caption>
+          {% for label, value in p.signals %}
+          <tr><th>{{ label }}</th><td class="num">{{ value }}</td></tr>
+          {% endfor %}
+        </table>
+        <table>
+          <caption>Supplier</caption>
+          <tr><th>Photo</th><td>{% if p.photo_href %}<a href="{{ p.photo_href }}" rel="noopener noreferrer">photo</a>{% else %}{{ p.photo_text }}{% endif %}</td></tr>
+          <tr><th>Listing</th><td>{% if p.supplier_href %}<a href="{{ p.supplier_href }}" rel="noopener noreferrer">{{ p.supplier_text }}</a>{% else %}{{ p.supplier_text }}{% endif %} (retrieved {{ p.supplier_retrieved }})</td></tr>
+          {% for label, value in p.facts %}
+          <tr><th>{{ label }}</th><td>{{ value }}</td></tr>
+          {% endfor %}
+        </table>
+      </div>
+      <h5>Top risks</h5>
+      {% if p.risks %}
+      <ul class="risks">
+        {% for r in p.risks %}
+        <li>{{ r }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p>unknown</p>
+      {% endif %}
+      <h5>Ad test plan</h5>
+      <p>Budget: {{ p.ad_budget }}. {{ p.ad_rule }}.</p>
+      <h5>Evidence</h5>
+      {% if p.evidence %}
+      <ul class="evidence">
+        {% for e in p.evidence %}
+        <li>{% if e.href %}<a href="{{ e.href }}" rel="noopener noreferrer">{{ e.url }}</a>{% else %}{{ e.url }}{% endif %} · {{ e.provider }}{% if e.note %}: {{ e.note }}{% endif %} (retrieved {{ e.retrieved }})</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p>unknown</p>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</section>
+{% endfor %}
+
+<section>
+  <h2>Past picks</h2>
+  {% if history %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Product</th><th>Country</th><th class="num">Age (weeks)</th><th class="num">YouTube videos, latest window (then → now)</th><th class="num">Competitor stores (then → now)</th><th class="num">Mercado Livre sold (then → now)</th><th class="num">Supplier stock now</th></tr>
+    {% for h in history %}
+    <tr><td>{{ h.name }}</td><td>{{ h.country }}</td><td class="num">{{ h.age_weeks }}</td><td class="num">{{ h.youtube }}</td><td class="num">{{ h.stores }}</td><td class="num">{{ h.ml_sold }}</td><td class="num">{{ h.stock_now }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p>No past picks are due for a check this week.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Run summary</h2>
+  <table>
+    <tr><th>Candidates collected</th><td class="num">{{ summary.collected }}</td></tr>
+    <tr><th>Filtered out</th><td class="num">{{ summary.filtered_total }}</td></tr>
+    {% for reason, n in summary.filtered_out %}
+    <tr><td class="sub">· {{ reason }}</td><td class="num">{{ n }}</td></tr>
+    {% endfor %}
+    <tr><th>Deep dives</th><td class="num">{{ summary.deep_dives }}</td></tr>
+    <tr><th>Web searches used</th><td class="num">{{ summary.searches }}</td></tr>
+    {% if summary.fx %}
+    <tr><th>USD/BRL rate (PTAX, Banco Central do Brasil)</th><td class="num">{{ summary.fx.rate }} (published {{ summary.fx.date }})</td></tr>
+    {% endif %}
+  </table>
+  <h5>Errors</h5>
+  {% if summary.errors %}
+  <ul>
+    {% for e in summary.errors %}
+    <li>{{ e }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>None.</p>
+  {% endif %}
+</section>
+</main>
+</body>
+</html>

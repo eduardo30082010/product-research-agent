@@ -1,0 +1,320 @@
+"""Report stage: ad test, prose call and HTML/Markdown rendering."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from fakes import FakeLLM
+from pra.config import Settings
+from pra.models import (
+    AdTest,
+    Candidate,
+    Economics,
+    Evidence,
+    Freight,
+    HistoryRow,
+    Pick,
+    Research,
+    ScoreBreakdown,
+    Signals,
+    SupplierOffer,
+)
+from pra.stages import Ctx
+from pra.stages.report import make_ad_test, money, render, write_prose
+
+TODAY = date(2026, 11, 29)
+S = Settings()
+SUMMARY = {
+    "collected": 412,
+    "filtered_out": {"margin": 37, "missing data": 12},
+    "deep_dives": 9,
+    "searches": 31,
+    "errors": [],
+}
+
+
+def econ(country="US", price=40.0, contribution=20.0, price_source="competitor_median"):
+    currency = "USD" if country == "US" else "BRL"
+    landed = price - contribution
+    return Economics(
+        country=country,
+        currency=currency,
+        price=price,
+        price_source=price_source,
+        product_cost=landed * 0.4,
+        shipping=landed * 0.3,
+        import_tax=landed * 0.1,
+        icms=0.0 if country == "US" else landed * 0.05,
+        payment_fees=landed * 0.1,
+        returns=landed * 0.05 if country == "BR" else landed * 0.1,
+        landed_cost=landed,
+        contribution=contribution,
+        margin=contribution / price,
+        break_even_roas=price / contribution,
+    )
+
+
+def pick(
+    name="Posture Corrector",
+    country="US",
+    list_name="proven",
+    price=40.0,
+    contribution=20.0,
+    total=70.0,
+    ml_sold=None,
+    evidence=None,
+    image_url="https://cf.cjdropshipping.com/img/p1.jpg",
+    why="",
+    risks=None,
+    fx=5.41,
+):
+    e = econ(country, price, contribution)
+    cand = Candidate(
+        id=name.lower().replace(" ", "")[:12],
+        name=name,
+        category="fitness",
+        keywords=[name.lower()],
+        sources=[Evidence(url="https://www.youtube.com/results?search_query=x", retrieved=date(2026, 11, 28), provider="youtube")],
+    )
+    return Pick(
+        candidate=cand,
+        country=country,
+        list_name=list_name,
+        offer=SupplierOffer(
+            cj_pid="P1", cj_vid="V1", title=name, cost_usd=8.0, weight_kg=0.4,
+            stock_by_country={"CN": 1200}, image_url=image_url,
+            url="https://cjdropshipping.com/product/p1.html",
+        ),
+        freight=Freight(country=country, cost_usd=6.0, days_max=9, ships_from="CN"),
+        economics=e,
+        signals=Signals(youtube_quarters=[12, 8, 5, 3], store_count=3, ml_sold=ml_sold,
+                        first_seen=date(2025, 12, 1), providers={"cj", "youtube"}),
+        research=Research(
+            demand_summary="Steady review videos.",
+            risk_flags=["ad policy: health claims"],
+            evidence=evidence if evidence is not None else [
+                Evidence(url="https://example.com/review", retrieved=date(2026, 11, 20), provider="web", note="review roundup"),
+            ],
+        ),
+        score=ScoreBreakdown(demand=7.5, economics=5.0, competition=7.0, supplier=8.0, risk=7.0, total=total),
+        confidence="medium",
+        why=why,
+        risks=risks or [],
+        ad_test=make_ad_test(e, fx, S),
+    )
+
+
+def read_both(paths):
+    html, md = paths
+    return html.read_text(encoding="utf-8"), md.read_text(encoding="utf-8")
+
+
+def visible(text):
+    """Text with HTML tags turned into spaces, so label/value checks work on both files."""
+    return re.sub(r"<[^>]+>", " ", text)
+
+
+# --- money and ad test -------------------------------------------------------
+
+def test_money_format():
+    assert money(1234.5, "USD") == "$1,234.50"
+    assert money(1234.5, "BRL") == "R$1,234.50"
+    assert money(-5, "USD") == "-$5.00"
+    assert money(None, "BRL") == "unknown"
+
+
+def test_ad_test_usd():
+    ad = make_ad_test(econ("US", 40.0, 20.0), 5.41, S)
+    assert ad == AdTest(budget=50, currency="USD", pass_rule=ad.pass_rule)
+    assert "$20.00" in ad.pass_rule and "2,000 impressions" in ad.pass_rule
+
+
+def test_ad_test_brl_rounded_to_10():
+    ad = make_ad_test(econ("BR", 300.0, 140.0), 5.41, S)
+    assert ad.currency == "BRL" and ad.budget == round(50 * 5.41, -1) == 270
+    assert "R$140.00" in ad.pass_rule
+
+
+# --- render ------------------------------------------------------------------
+
+def test_numbers_come_from_data(tmp_path):
+    html, md = read_both(render([pick(contribution=20.0, price=40.0)], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "$20.00" in text and "$40.00" in text  # profit and price
+        assert "50.0%" in text  # margin
+        assert "2.00" in text  # break-even ROAS
+        assert "412" in text and "37" in text  # run summary counts
+
+
+def test_writes_dated_files(tmp_path):
+    html, md = render([], SUMMARY, [], tmp_path, TODAY)
+    assert html == tmp_path / "2026-11-29" / "report.html"
+    assert md == tmp_path / "2026-11-29" / "report.md"
+    assert html.exists() and md.exists()
+
+
+def test_unknown_shown(tmp_path):
+    html, md = read_both(render([pick(ml_sold=None, image_url=None)], SUMMARY, [], tmp_path, TODAY))
+    for text in (visible(html), md):
+        assert re.search(r"Mercado Livre units sold\W+unknown", text)
+        assert re.search(r"Photo\W+unknown", text)
+
+
+def test_empty_list_note(tmp_path):
+    html, md = read_both(render([pick(list_name="emerging")], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "Only 0 products met the evidence bar" in text
+        assert "Only 1 product met the evidence bar" in text
+        assert "Missing evidence" in text
+
+
+def test_brl_formatting(tmp_path):
+    p = pick(country="BR", price=300.0, contribution=140.0, fx=5.41)
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "R$300.00" in text and "R$140.00" in text
+        assert "R$270.00" in text  # ad budget = round(50 x 5.41, -1)
+
+
+def test_no_secret_in_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("CJ_API_KEY", "cj_secret_value_123")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "AIzaYoutubeKey987")
+    summary = dict(SUMMARY, errors=[
+        "cj: 401 for token cj_secret_value_123",
+        "youtube: 403 https://www.googleapis.com/youtube/v3/search?key=AIzaYoutubeKey987&q=x",
+    ])
+    ev = [Evidence(url="https://www.googleapis.com/youtube/v3/search?q=a&key=AIzaYoutubeKey987",
+                   retrieved=TODAY, provider="youtube")]
+    html, md = read_both(render([pick(evidence=ev)], summary, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "cj_secret_value_123" not in text
+        assert "AIzaYoutubeKey987" not in text
+        assert "REDACTED" in text
+
+
+def test_token_query_param_redacted_without_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("ML_REFRESH_TOKEN", raising=False)
+    summary = dict(SUMMARY, errors=["ml: 401 https://api.mercadolibre.com/x?access_token=APP_USR-zz99&q=1"])
+    html, md = read_both(render([], summary, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "APP_USR-zz99" not in text and "access_token=REDACTED" in text
+
+
+def test_infinite_roas_is_not_a_number(tmp_path):
+    p = pick()
+    p = p.model_copy(update={"economics": p.economics.model_copy(update={"break_even_roas": float("inf")})})
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "no profit at this price" in text and "inf" not in text.replace("info", "")
+
+
+def test_lists_sorted_by_total_and_capped(tmp_path):
+    picks = [pick(name=f"Item {chr(65 + i)}", total=float(10 * i)) for i in range(7)]
+    _, md = read_both(render(picks, SUMMARY, [], tmp_path, TODAY, picks_per_list=5))
+    shown = re.findall(r"Item [A-G]", md.split("## Brazil")[0])
+    order = list(dict.fromkeys(shown))
+    assert order == ["Item G", "Item F", "Item E", "Item D", "Item C"]
+    assert "Item B" not in md and "Item A" not in md
+
+
+def test_html_autoescape_and_safe_links(tmp_path):
+    ev = [Evidence(url="javascript:alert(1)", retrieved=TODAY, provider="web", note="<b>x</b>")]
+    p = pick(name="<script>alert(1)</script>", evidence=ev)
+    html, _ = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" in html
+    assert 'href="javascript:' not in html
+    assert "<b>x</b>" not in html
+
+
+def test_evidence_links_with_retrieved_date(tmp_path):
+    html, md = read_both(render([pick()], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "https://example.com/review" in text and "2026-11-20" in text
+        assert "https://www.youtube.com/results?search_query=x" in text and "2026-11-28" in text
+        assert "https://cjdropshipping.com/product/p1.html" in text
+
+
+def test_history_and_summary_sections(tmp_path):
+    row = HistoryRow(
+        pick_name="Old Pick", country="BR", age_weeks=4,
+        then=Signals(youtube_quarters=[6, 2, 1, 0], store_count=2, ml_sold=150),
+        now=Signals(youtube_quarters=None, store_count=5, ml_sold=None),
+        stock_now=None,
+    )
+    summary = dict(SUMMARY, errors=["mercadolivre: 403 trends unavailable"])
+    html, md = read_both(render([], summary, [row], tmp_path, TODAY))
+    for text in (html, md):
+        assert "Old Pick" in text and "150" in text
+        assert "missing data" in text and "12" in text
+        assert "mercadolivre: 403 trends unavailable" in text
+
+
+def test_prose_and_risks_rendered(tmp_path):
+    p = pick(why="Buyers keep reviewing it.", risks=["Look-alike listings"])
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "Buyers keep reviewing it." in text and "Look-alike listings" in text
+
+
+def test_risks_fall_back_to_research_flags(tmp_path):
+    html, md = read_both(render([pick(risks=[])], SUMMARY, [], tmp_path, TODAY))
+    for text in (html, md):
+        assert "ad policy: health claims" in text
+
+
+# --- write_prose -------------------------------------------------------------
+
+def ctx_with(replies):
+    return Ctx(settings=S, conn=None, run_id=1, llm=FakeLLM(replies), http=None, cj=None,
+               ml=None, today=TODAY, fx=5.41)
+
+
+def prose_reply(items):
+    return json.dumps({"items": items})
+
+
+async def test_write_prose_one_opus_call():
+    picks = [pick(name="Posture Corrector"), pick(name="Cable Box", country="BR")]
+    ctx = ctx_with([prose_reply([
+        {"ref": "p0", "why": "Steady interest and few rivals.", "risks": ["Health claims in ads"]},
+        {"ref": "p1", "why": "Desk setups keep trending.", "risks": []},
+    ])])
+    out = await write_prose(ctx, picks)
+    raw = ctx.llm.raw
+    assert raw.calls == 1 and raw.models == ["claude-opus-5-5"] and raw.tools == [[]]
+    assert "do not state any numbers" in raw.prompts[0].lower()
+    assert out[0].why == "Steady interest and few rivals." and out[0].risks == ["Health claims in ads"]
+    assert out[1].why == "Desk setups keep trending."
+    assert out[0].economics == picks[0].economics  # numbers untouched
+
+
+async def test_write_prose_invalid_reply_keeps_picks():
+    picks = [pick()]
+    ctx = ctx_with(["not json", "still not json"])
+    out = await write_prose(ctx, picks)
+    assert ctx.llm.raw.calls == 2
+    assert out == picks and out[0].why == ""
+
+
+async def test_write_prose_drops_sentences_with_numbers():
+    picks = [pick(name="3-in-1 Cable Box")]
+    ctx = ctx_with([prose_reply([{
+        "ref": "p0",
+        "why": "It sells 500 units a week. The 3-in-1 design saves space. Buyers like it.",
+        "risks": ["Margin falls below 40%", "Copycat listings"],
+    }])])
+    out = await write_prose(ctx, picks)
+    assert out[0].why == "The 3-in-1 design saves space. Buyers like it."
+    assert out[0].risks == ["Copycat listings"]
+
+
+async def test_write_prose_no_picks_no_call():
+    ctx = ctx_with([])
+    assert await write_prose(ctx, []) == []
+    assert ctx.llm.raw.calls == 0
