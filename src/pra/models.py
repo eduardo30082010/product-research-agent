@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 Country = Literal["US", "BR"]
 Category = Literal["home", "fitness", "electronics_accessory"]
@@ -48,6 +48,9 @@ class Freight(BaseModel):
 
 class Economics(BaseModel):
     """All money in the country's currency (USD for US, BRL for Brazil)."""
+
+    # break_even_roas is inf when contribution <= 0; keep it as Infinity in JSON checkpoints.
+    model_config = ConfigDict(ser_json_inf_nan="constants")
 
     country: Country
     currency: Literal["USD", "BRL"]
