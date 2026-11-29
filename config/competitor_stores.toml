@@ -1,0 +1,4 @@
+# Shopify competitor stores, one URL per line in each list.
+us = []
+br = []
+discovered = []

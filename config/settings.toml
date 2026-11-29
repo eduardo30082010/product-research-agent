@@ -1,0 +1,5 @@
+# Overrides for the defaults in src/pra/config.py. Uncomment to change.
+# [costs]
+# us_duty_rate = 0.30
+# [thresholds]
+# min_margin = 0.50
