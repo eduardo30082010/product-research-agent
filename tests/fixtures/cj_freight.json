@@ -1,0 +1,27 @@
+{
+  "code": 200,
+  "result": true,
+  "message": "Success",
+  "data": [
+    {
+      "logisticAging": "7-17",
+      "logisticPrice": 2.95,
+      "logisticPriceCn": 19.13,
+      "logisticName": "CJPacket Ordinary"
+    },
+    {
+      "logisticAging": "2-5",
+      "logisticPrice": 4.71,
+      "logisticPriceCn": 30.54,
+      "logisticName": "USPS+"
+    },
+    {
+      "logisticAging": "2-4",
+      "logisticPrice": 6.10,
+      "logisticPriceCn": 39.55,
+      "logisticName": "DHL Official"
+    }
+  ],
+  "requestId": "0242ad78-eea2-481d-876a-7cf64398f07f",
+  "success": true
+}

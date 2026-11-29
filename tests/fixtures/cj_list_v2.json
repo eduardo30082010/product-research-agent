@@ -1,0 +1,64 @@
+{
+  "code": 200,
+  "result": true,
+  "message": "Success",
+  "data": {
+    "pageSize": 20,
+    "pageNumber": 1,
+    "totalRecords": 1,
+    "totalPages": 1,
+    "content": [
+      {
+        "productList": [
+          {
+            "id": "000B9312-456A-4D31-94BD-B083E2A198E8",
+            "nameEn": "Small trailer model",
+            "sku": "CJJJJTJT05843",
+            "spu": "CJJJJTJT05843",
+            "bigImage": "https://cf.cjdropshipping.com/quick/product/c1f9aae8-2b96-4ca7-9a67-1441d9596e3d.jpg",
+            "sellPrice": "58.09",
+            "nowPrice": "58.09",
+            "listedNum": 392,
+            "categoryId": "87CF251F-8D11-4DE0-A154-9694D9858EB3",
+            "twoCategoryId": "5E656DFB-9BAE-44DD-A755-40AFA2E0E685",
+            "oneCategoryId": "5E656DFB-9BAE-44DD-A755-40AFA2E0E684",
+            "addMarkStatus": 1,
+            "isVideo": 0,
+            "videoList": [],
+            "productType": "ORDINARY_PRODUCT",
+            "supplierName": "",
+            "createAt": 1609228800000,
+            "warehouseInventoryNum": 12912,
+            "totalVerifiedInventory": 0,
+            "totalUnVerifiedInventory": 12912,
+            "verifiedWarehouse": 2,
+            "customization": 0,
+            "hasCECertification": 0,
+            "isCollect": 0,
+            "myProduct": false,
+            "discountPrice": "58.09",
+            "discountPriceRate": "0",
+            "deliveryCycle": "3-5",
+            "saleStatus": "3",
+            "authorityStatus": "1",
+            "isPersonalized": 0
+          }
+        ],
+        "relatedCategoryList": [
+          {
+            "categoryId": "87CF251F-8D11-4DE0-A154-9694D9858EB3",
+            "categoryName": "Home Office Storage"
+          }
+        ],
+        "keyWord": "posture corrector",
+        "keyWordOld": "posture corrector"
+      }
+    ]
+  },
+  "pointsInfo": {
+    "usedToday": 50,
+    "remaining": 49950,
+    "total": 50000
+  },
+  "requestId": "f95cd31d-3907-47ce-ac1a-dfdee4315960"
+}

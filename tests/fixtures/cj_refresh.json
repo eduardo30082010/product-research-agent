@@ -1,0 +1,14 @@
+{
+  "code": 200,
+  "result": true,
+  "message": "Success",
+  "data": {
+    "accessToken": "fixture-access-token-0002",
+    "accessTokenExpiryDate": "2027-05-28T09:16:33+08:00",
+    "refreshToken": "fixture-refresh-token-0002",
+    "refreshTokenExpiryDate": "2027-05-28T09:16:33+08:00",
+    "createDate": "2026-11-29T09:16:33+08:00"
+  },
+  "requestId": "8b3d9ea1-00c3-4d10-9e2b-d18041d98080",
+  "success": true
+}
