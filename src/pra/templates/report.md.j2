@@ -1,0 +1,112 @@
+# Product research report: {{ date }}
+
+Every number is computed by code from the linked sources and dated. Missing values show as "unknown".
+{% for c in countries %}
+
+## {{ c.name }} ({{ c.currency }})
+{% for l in c.lists %}
+
+### {{ l.title }}
+{% if l.note %}
+
+{% for line in l.note %}
+{% if not loop.first %}
+>
+{% endif %}
+> {{ line|md }}
+{% endfor %}
+{% endif %}
+{% for p in l.picks %}
+
+#### {{ loop.index }}. {{ p.name|md }}
+
+{{ p.category|md }} · Score {{ p.total }} of 100 · Confidence: {{ p.confidence }}
+
+**Why:** {{ p.why|md }}
+
+| Unit economics | {{ c.currency }} |
+|---|---|
+| Selling price | {{ p.price }} ({{ p.price_note|md }}) |
+{% for label, value in p.costs %}
+| {{ label }} | {{ value|md }} |
+{% endfor %}
+| **Profit per order** | **{{ p.profit }}** |
+| Margin | {{ p.margin }} |
+| Break-even ROAS | {{ p.roas|md }} |
+
+| Score breakdown (each part 0 to 10) | Score |
+|---|---|
+{% for label, value in p.scores %}
+| {{ label }} | {{ value }} |
+{% endfor %}
+| **Total (0 to 100)** | **{{ p.total }}** |
+
+| Signals | Value |
+|---|---|
+{% for label, value in p.signals %}
+| {{ label }} | {{ value|md }} |
+{% endfor %}
+
+| Supplier | Value |
+|---|---|
+| Photo | {% if p.photo_href %}[photo]({{ p.photo_href|md_url }}){% else %}{{ p.photo_text|md }}{% endif %} |
+| Listing | {% if p.supplier_href %}[{{ p.supplier_text|md }}]({{ p.supplier_href|md_url }}){% else %}{{ p.supplier_text|md }}{% endif %} (retrieved {{ p.supplier_retrieved }}) |
+{% for label, value in p.facts %}
+| {{ label }} | {{ value|md }} |
+{% endfor %}
+
+**Top risks:**
+{% if p.risks %}
+{% for r in p.risks %}
+- {{ r|md }}
+{% endfor %}
+{% else %}
+- unknown
+{% endif %}
+
+**Ad test plan:** budget {{ p.ad_budget }}. {{ p.ad_rule|md }}.
+
+**Evidence:**
+{% if p.evidence %}
+{% for e in p.evidence %}
+- {% if e.href %}[{{ e.url|md }}]({{ e.href|md_url }}){% else %}{{ e.url|md }}{% endif %} · {{ e.provider|md }}{% if e.note %}: {{ e.note|md }}{% endif %} (retrieved {{ e.retrieved }})
+{% endfor %}
+{% else %}
+- unknown
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+
+## Past picks
+
+{% if history %}
+| Product | Country | Age (weeks) | YouTube videos, latest window (then → now) | Competitor stores (then → now) | Mercado Livre sold (then → now) | Supplier stock now |
+|---|---|---|---|---|---|---|
+{% for h in history %}
+| {{ h.name|md }} | {{ h.country }} | {{ h.age_weeks }} | {{ h.youtube }} | {{ h.stores }} | {{ h.ml_sold }} | {{ h.stock_now }} |
+{% endfor %}
+{% else %}
+No past picks are due for a check this week.
+{% endif %}
+
+## Run summary
+
+- Candidates collected: {{ summary.collected }}
+- Filtered out: {{ summary.filtered_total }}
+{% for reason, n in summary.filtered_out %}
+  - {{ reason|md }}: {{ n }}
+{% endfor %}
+- Deep dives: {{ summary.deep_dives }}
+- Web searches used: {{ summary.searches }}
+{% if summary.fx %}
+- USD/BRL rate (PTAX, Banco Central do Brasil): {{ summary.fx.rate }} (published {{ summary.fx.date }})
+{% endif %}
+{% if summary.errors %}
+- Errors:
+{% for e in summary.errors %}
+  - {{ e|md }}
+{% endfor %}
+{% else %}
+- Errors: none
+{% endif %}

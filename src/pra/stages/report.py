@@ -1,0 +1,477 @@
+"""Report stage: ad test plan, Opus prose, and the HTML and Markdown report.
+
+Code computes and formats every number. The model only writes the "why" text and
+the top risks, and a guard drops any sentence where it still states a number.
+Missing values render as "unknown". Secrets are redacted before anything is written.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from pydantic import BaseModel
+
+from pra.config import Settings
+from pra.models import AdTest, Economics, Evidence, HistoryRow, Pick, Signals
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+UNKNOWN = "unknown"
+REDACTED = "REDACTED"
+MIN_IMPRESSIONS = 2000
+MAX_RISKS = 3
+
+COUNTRIES = [("US", "United States", "USD"), ("BR", "Brazil", "BRL")]
+LISTS = [("proven", "Proven and rising"), ("emerging", "Emerging (higher risk)")]
+CATEGORY_LABELS = {
+    "home": "Home",
+    "fitness": "Fitness",
+    "electronics_accessory": "Electronics accessory",
+}
+MISSING_EVIDENCE = {
+    "proven": (
+        "Missing evidence: steady demand over 12 months or more plus growth in the "
+        "last 90 days, confirmed by at least two independent sources."
+    ),
+    "emerging": (
+        "Missing evidence: a first signal within the last 90 days with fast growth."
+    ),
+}
+US_PROVEN_NOTE = (
+    "There is no free US search trend history, so US Proven picks stay rare until "
+    "a few months of own history exist."
+)
+
+SECRET_ENV_NAMES = (
+    "CJ_API_KEY",
+    "YOUTUBE_API_KEY",
+    "ML_CLIENT_ID",
+    "ML_CLIENT_SECRET",
+    "ML_REFRESH_TOKEN",
+    "ANTHROPIC_API_KEY",
+)
+SECRET_NAME_PATTERN = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD)$", re.IGNORECASE)
+MIN_SECRET_LEN = 6  # shorter values would mangle ordinary report text
+QUERY_SECRET = re.compile(
+    r"(?i)([?&](?:key|api_?key|access_?token|token|client_?secret|refresh_?token|client_?id)=)"
+    r"[^&\s\"'<>#]+"
+)
+
+
+# --- formatting --------------------------------------------------------------
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isnan(value)
+
+
+def money(value: float | None, currency: str) -> str:
+    """USD as $1,234.50 and BRL as R$1,234.50 (same separators in both)."""
+    if not _is_number(value) or math.isinf(value):
+        return UNKNOWN
+    symbol = "R$" if currency == "BRL" else "$"
+    sign = "-" if value < 0 else ""
+    return f"{sign}{symbol}{abs(value):,.2f}"
+
+
+def _num(value: float | None, digits: int = 1) -> str:
+    if not _is_number(value) or math.isinf(value):
+        return UNKNOWN
+    return f"{value:,.{digits}f}"
+
+
+def _count(value: int | None) -> str:
+    if not _is_number(value):
+        return UNKNOWN
+    return f"{int(value):,}"
+
+
+def _pct(value: float | None) -> str:
+    if not _is_number(value) or math.isinf(value):
+        return UNKNOWN
+    return f"{value * 100:.1f}%"
+
+
+def _roas(value: float | None) -> str:
+    if _is_number(value) and math.isinf(value):
+        return "no profit at this price"
+    return _num(value, 2)
+
+
+def _date(value: date | None) -> str:
+    return value.isoformat() if value else UNKNOWN
+
+
+def _text(value: str | None) -> str:
+    return value if value else UNKNOWN
+
+
+def _safe_url(url: str | None) -> str | None:
+    """Only http(s) links become links; anything else renders as plain text."""
+    if url and re.match(r"^https?://", url.strip(), re.IGNORECASE):
+        return url.strip()
+    return None
+
+
+# --- ad test -----------------------------------------------------------------
+
+def make_ad_test(economics: Economics, fx: float, settings: Settings) -> AdTest:
+    """Budget in the country currency (BRL rounded to 10) and the pass rule from contribution."""
+    budget = float(settings.caps.ad_test_budget_usd)
+    if economics.currency == "BRL":
+        if not (_is_number(fx) and fx > 0):
+            raise ValueError(f"need a positive USD/BRL rate for a Brazil ad budget, got {fx!r}")
+        budget = round(budget * fx, -1)
+    rule = (
+        f"Pass if cost per purchase ≤ {money(economics.contribution, economics.currency)} "
+        f"after at least {MIN_IMPRESSIONS:,} impressions"
+    )
+    return AdTest(budget=budget, currency=economics.currency, pass_rule=rule)
+
+
+# --- prose -------------------------------------------------------------------
+
+class ProseItem(BaseModel):
+    ref: str
+    why: str = ""
+    risks: list[str] = []
+
+
+class ProseReply(BaseModel):
+    items: list[ProseItem]
+
+
+PROSE_PROMPT = """You write short notes for a weekly product research report for a dropshipping store
+selling to the United States and Brazil. For each product below, write:
+- "why": two or three plain sentences on why this product is worth a small ad test,
+  based only on the research notes given.
+- "risks": up to three short lines naming the biggest risks (ad policy, legal, quality,
+  competition, supplier).
+
+Rules:
+- Do not state any numbers, prices, percentages, counts, ratios or dates. Use words only.
+  The report shows every number separately, computed by code from cited sources.
+- Do not invent facts that are not in the notes.
+- Return one item per product, using its "ref" exactly as given.
+
+Products (JSON):
+{products}"""
+
+
+def _prose_input(ref: str, p: Pick) -> dict:
+    r = p.research
+    return {
+        "ref": ref,
+        "name": p.candidate.name,
+        "category": CATEGORY_LABELS.get(p.candidate.category, p.candidate.category),
+        "country": p.country,
+        "list": dict(LISTS)[p.list_name],
+        "confidence": p.confidence,
+        "demand_summary": r.demand_summary,
+        "competition_summary": r.competition_summary,
+        "top_complaints": r.top_complaints,
+        "supplier_notes": r.supplier_notes,
+        "risk_flags": r.risk_flags,
+    }
+
+
+_DIGITS = re.compile(r"\d+")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _has_foreign_number(text: str, allowed: set[str]) -> bool:
+    return any(run not in allowed for run in _DIGITS.findall(text))
+
+
+def _drop_numbers(text: str, allowed: set[str]) -> str:
+    """Drop every sentence holding a digit run that is not part of the product name."""
+    sentences = [s.strip() for s in _SENTENCE_END.split(text.strip()) if s.strip()]
+    return " ".join(s for s in sentences if not _has_foreign_number(s, allowed))
+
+
+async def write_prose(ctx, picks: list[Pick]) -> list[Pick]:
+    """One Opus call fills `why` and `risks`. On an invalid reply the picks come back unchanged."""
+    if not picks:
+        return []
+    refs = {f"p{i}": i for i in range(len(picks))}
+    products = [_prose_input(ref, picks[i]) for ref, i in refs.items()]
+    prompt = PROSE_PROMPT.format(products=json.dumps(products, ensure_ascii=False, indent=1))
+    reply, used = await ctx.llm.ask_json(prompt, ProseReply, model=ctx.settings.models.critic)
+    ctx.searches_left -= used
+    if reply is None:
+        ctx.errors.append("report: prose reply was invalid; picks shown without notes")
+        return list(picks)
+    by_ref = {item.ref: item for item in reply.items if item.ref in refs}
+    out: list[Pick] = []
+    for ref, i in refs.items():
+        p = picks[i]
+        item = by_ref.get(ref)
+        if item is None:
+            out.append(p)
+            continue
+        allowed = set(_DIGITS.findall(p.candidate.name))
+        risks = [r.strip() for r in item.risks if r.strip() and not _has_foreign_number(r, allowed)]
+        out.append(p.model_copy(update={
+            "why": _drop_numbers(item.why, allowed),
+            "risks": risks[:MAX_RISKS],
+        }))
+    return out
+
+
+# --- view model --------------------------------------------------------------
+
+def _evidence_rows(items: list[Evidence]) -> list[dict]:
+    seen: set[str] = set()
+    rows = []
+    for e in items:
+        if e.url in seen:
+            continue
+        seen.add(e.url)
+        rows.append({
+            "url": e.url,
+            "href": _safe_url(e.url),
+            "provider": _text(e.provider),
+            "note": e.note,
+            "retrieved": _date(e.retrieved),
+        })
+    return rows
+
+
+def _supplier_retrieved(p: Pick, today: date) -> str:
+    """Date of the CJ listing: its own evidence entry if one exists, else this run's date."""
+    for e in [*p.candidate.sources, *p.research.evidence]:
+        if e.url == p.offer.url:
+            return _date(e.retrieved)
+    return _date(today)
+
+
+def _quarters(signals: Signals) -> str:
+    q = signals.youtube_quarters
+    if not q:
+        return UNKNOWN
+    return ", ".join(_count(n) for n in q)
+
+
+def _stock(stock: dict[str, int]) -> str:
+    if not stock:
+        return UNKNOWN
+    return ", ".join(f"{k}: {_count(v)}" for k, v in sorted(stock.items()))
+
+
+def _pick_view(p: Pick, today: date) -> dict:
+    e, cur = p.economics, p.economics.currency
+    costs = [
+        ("Product cost", money(e.product_cost, cur)),
+        ("Shipping", money(e.shipping, cur)),
+        ("Import tax", money(e.import_tax, cur)),
+    ]
+    if p.country == "BR":
+        costs.append(("ICMS", money(e.icms, cur)))
+    costs += [
+        ("Payment fees", money(e.payment_fees, cur)),
+        ("Return allowance", money(e.returns, cur)),
+        ("Landed cost", money(e.landed_cost, cur)),
+    ]
+    if e.price_source == "competitor_median":
+        price_note = "median competitor price; see evidence links"
+    else:
+        price_note = "no competitor price found; estimated from costs, so unit economics is capped"
+    s, sig = p.score, p.signals
+    weight = f"{_num(p.offer.weight_kg, 2)} kg" if _is_number(p.offer.weight_kg) else UNKNOWN
+    return {
+        "name": p.candidate.name,
+        "category": CATEGORY_LABELS.get(p.candidate.category, p.candidate.category),
+        "confidence": p.confidence,
+        "total": _num(s.total),
+        "photo_href": _safe_url(p.offer.image_url),
+        "photo_text": _text(p.offer.image_url),
+        "supplier_href": _safe_url(p.offer.url),
+        "supplier_text": _text(p.offer.url),
+        "supplier_retrieved": _supplier_retrieved(p, today),
+        "price": money(e.price, cur),
+        "price_note": price_note,
+        "costs": costs,
+        "profit": money(e.contribution, cur),
+        "margin": _pct(e.margin),
+        "roas": _roas(e.break_even_roas),
+        "facts": [
+            ("Weight", weight),
+            ("Supplier stock", _stock(p.offer.stock_by_country)),
+            ("Delivery", f"up to {_count(p.freight.days_max)} days" if _is_number(p.freight.days_max) else UNKNOWN),
+            ("Ships from", _text(p.freight.ships_from)),
+        ],
+        "scores": [
+            ("Demand and durability", _num(s.demand)),
+            ("Unit economics", _num(s.economics)),
+            ("Competition", _num(s.competition)),
+            ("Supplier reliability", _num(s.supplier)),
+            ("Risk", _num(s.risk)),
+        ],
+        "signals": [
+            ("YouTube videos per 90-day window, newest first", _quarters(sig)),
+            ("Competitor stores selling it", _count(sig.store_count)),
+            ("Mercado Livre units sold", _count(sig.ml_sold)),
+            ("First seen", _date(sig.first_seen)),
+            ("Independent sources", ", ".join(sorted(sig.providers)) or UNKNOWN),
+        ],
+        "why": _text(p.why),
+        "risks": p.risks or p.research.risk_flags,
+        "evidence": _evidence_rows([*p.candidate.sources, *p.research.evidence]),
+        "ad_budget": money(p.ad_test.budget, p.ad_test.currency),
+        "ad_rule": p.ad_test.pass_rule,
+    }
+
+
+def _list_note(n: int, list_key: str, country: str, limit: int) -> list[str]:
+    if n >= limit:
+        return []
+    word = "product" if n == 1 else "products"
+    lines = [f"Only {n} {word} met the evidence bar this week.", MISSING_EVIDENCE[list_key]]
+    if list_key == "proven" and country == "US":
+        lines.append(US_PROVEN_NOTE)
+    return lines
+
+
+def _history_view(rows: list[HistoryRow]) -> list[dict]:
+    def latest(sig: Signals) -> str:
+        return _count(sig.youtube_quarters[0]) if sig.youtube_quarters else UNKNOWN
+
+    return [{
+        "name": r.pick_name,
+        "country": r.country,
+        "age_weeks": _count(r.age_weeks),
+        "youtube": f"{latest(r.then)} → {latest(r.now)}",
+        "stores": f"{_count(r.then.store_count)} → {_count(r.now.store_count)}",
+        "ml_sold": f"{_count(r.then.ml_sold)} → {_count(r.now.ml_sold)}",
+        "stock_now": _count(r.stock_now),
+    } for r in rows]
+
+
+def _summary_view(summary: dict) -> dict:
+    filtered = summary.get("filtered_out") or {}
+    rows = sorted(filtered.items(), key=lambda kv: (-kv[1], kv[0]))
+    view = {
+        "collected": _count(summary.get("collected")),
+        "filtered_out": [(reason, _count(n)) for reason, n in rows],
+        "filtered_total": _count(sum(filtered.values())) if filtered else _count(0),
+        "deep_dives": _count(summary.get("deep_dives")),
+        "searches": _count(summary.get("searches")),
+        "errors": [str(e) for e in (summary.get("errors") or [])],
+        "fx": None,
+    }
+    if _is_number(summary.get("fx")):
+        view["fx"] = {"rate": _num(summary["fx"], 4), "date": _date(summary.get("fx_date"))}
+    return view
+
+
+def build_view(
+    picks: list[Pick], summary: dict, history: list[HistoryRow], today: date, settings: Settings
+) -> dict:
+    """Template data. The list cap comes from settings.caps.picks_per_list; there is no default."""
+    picks_per_list = settings.caps.picks_per_list
+    countries = []
+    for code, name, currency in COUNTRIES:
+        lists = []
+        for key, title in LISTS:
+            chosen = sorted(
+                (p for p in picks if p.country == code and p.list_name == key),
+                key=lambda p: (-p.score.total, p.candidate.name),
+            )[:picks_per_list]
+            lists.append({
+                "title": title,
+                "picks": [_pick_view(p, today) for p in chosen],
+                "note": _list_note(len(chosen), key, code, picks_per_list),
+            })
+        countries.append({"code": code, "name": name, "currency": currency, "lists": lists})
+    return _redact_tree({
+        "date": today.isoformat(),
+        "countries": countries,
+        "history": _history_view(history),
+        "summary": _summary_view(summary),
+    })
+
+
+# --- secrets -----------------------------------------------------------------
+
+def _secret_values() -> list[str]:
+    names = set(SECRET_ENV_NAMES) | {n for n in os.environ if SECRET_NAME_PATTERN.search(n)}
+    values = {os.environ.get(n, "") for n in names}
+    return sorted((v for v in values if len(v) >= MIN_SECRET_LEN), key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    """Replace known secret values and secret-looking URL query parameters."""
+    for value in _secret_values():
+        text = text.replace(value, REDACTED)
+    return QUERY_SECRET.sub(lambda m: m.group(1) + REDACTED, text)
+
+
+def _redact_tree(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return redact(obj)
+    if isinstance(obj, dict):
+        return {k: _redact_tree(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_redact_tree(v) for v in obj)
+    return obj
+
+
+# --- rendering ---------------------------------------------------------------
+
+_MD_SPECIAL = re.compile(r"([\\`*\[\]<>|])")
+
+
+def _md(value: Any) -> str:
+    """Escape text for Markdown, on one line."""
+    text = re.sub(r"\s*[\r\n]+\s*", " ", str(value))
+    return _MD_SPECIAL.sub(r"\\\1", text)
+
+
+def _md_url(url: str) -> str:
+    for ch, code in ((" ", "%20"), ("<", "%3C"), (">", "%3E"), ("(", "%28"), (")", "%29"),
+                     ("\n", "%0A"), ("\r", "%0D")):
+        url = url.replace(ch, code)
+    return url
+
+
+def _environment(autoescape: bool) -> Environment:
+    env = Environment(
+        loader=FileSystemLoader(TEMPLATES),
+        autoescape=autoescape,
+        undefined=StrictUndefined,
+        trim_blocks=True,
+        lstrip_blocks=True,
+        keep_trailing_newline=True,
+    )
+    env.filters["md"] = _md
+    env.filters["md_url"] = _md_url
+    return env
+
+
+def render(
+    picks: list[Pick],
+    summary: dict,
+    history: list[HistoryRow],
+    out_dir: Path,
+    today: date,
+    settings: Settings,
+) -> tuple[Path, Path]:
+    """Write out_dir/YYYY-MM-DD/report.html and report.md; return both paths.
+
+    `settings` is required so the owner's caps.picks_per_list always applies, both to
+    how many picks each list shows and to when the short-list note appears.
+    """
+    view = build_view(picks, summary, history, today, settings)
+    folder = Path(out_dir) / today.isoformat()
+    folder.mkdir(parents=True, exist_ok=True)
+    html_path, md_path = folder / "report.html", folder / "report.md"
+    html = _environment(autoescape=True).get_template("report.html.j2").render(**view)
+    md = _environment(autoescape=False).get_template("report.md.j2").render(**view)
+    html_path.write_text(redact(html), encoding="utf-8")
+    md_path.write_text(redact(md), encoding="utf-8")
+    return html_path, md_path
