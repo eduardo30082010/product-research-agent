@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from fakes import FakeLLM
-from pra.config import Settings
+from pra.config import Caps, Settings
 from pra.models import (
     AdTest,
     Candidate,
@@ -119,6 +119,17 @@ def visible(text):
     return re.sub(r"<[^>]+>", " ", text)
 
 
+def labelled(text, label, value):
+    """True when `value` is the cell right after `label` (Markdown table row or HTML row)."""
+    pattern = re.escape(label) + r"[\s|*]+" + re.escape(value) + r"(?=[\s|*(]|$)"
+    return re.search(pattern, text) is not None
+
+
+def section(md, start, end):
+    """Markdown text from the `start` heading up to the next `end` heading."""
+    return md.split(start, 1)[1].split(end, 1)[0]
+
+
 # --- money and ad test -------------------------------------------------------
 
 def test_money_format():
@@ -143,30 +154,40 @@ def test_ad_test_brl_rounded_to_10():
 # --- render ------------------------------------------------------------------
 
 def test_numbers_come_from_data(tmp_path):
-    html, md = read_both(render([pick(contribution=20.0, price=40.0)], SUMMARY, [], tmp_path, TODAY))
-    for text in (html, md):
-        assert "$20.00" in text and "$40.00" in text  # profit and price
-        assert "50.0%" in text  # margin
-        assert "2.00" in text  # break-even ROAS
+    html, md = read_both(render([pick(contribution=20.0, price=40.0)], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        # Labelled cells: landed cost is also $20.00 and two fees are $2.00, so a bare
+        # substring check would pass whatever profit or ROAS rendered as.
+        assert labelled(text, "Selling price", "$40.00")
+        assert labelled(text, "Profit per order", "$20.00")
+        assert labelled(text, "Margin", "50.0%")
+        assert labelled(text, "Break-even ROAS", "2.00")
         assert "412" in text and "37" in text  # run summary counts
 
 
+def test_break_even_roas_is_price_over_profit(tmp_path):
+    # price 50, profit 20: ROAS 2.50 (an inverted ratio would print 0.40)
+    html, md = read_both(render([pick(price=50.0, contribution=20.0)], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert labelled(text, "Break-even ROAS", "2.50")
+
+
 def test_writes_dated_files(tmp_path):
-    html, md = render([], SUMMARY, [], tmp_path, TODAY)
+    html, md = render([], SUMMARY, [], tmp_path, TODAY, S)
     assert html == tmp_path / "2026-11-29" / "report.html"
     assert md == tmp_path / "2026-11-29" / "report.md"
     assert html.exists() and md.exists()
 
 
 def test_unknown_shown(tmp_path):
-    html, md = read_both(render([pick(ml_sold=None, image_url=None)], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([pick(ml_sold=None, image_url=None)], SUMMARY, [], tmp_path, TODAY, S))
     for text in (visible(html), md):
         assert re.search(r"Mercado Livre units sold\W+unknown", text)
         assert re.search(r"Photo\W+unknown", text)
 
 
 def test_empty_list_note(tmp_path):
-    html, md = read_both(render([pick(list_name="emerging")], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([pick(list_name="emerging")], SUMMARY, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "Only 0 products met the evidence bar" in text
         assert "Only 1 product met the evidence bar" in text
@@ -175,7 +196,7 @@ def test_empty_list_note(tmp_path):
 
 def test_brl_formatting(tmp_path):
     p = pick(country="BR", price=300.0, contribution=140.0, fx=5.41)
-    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "R$300.00" in text and "R$140.00" in text
         assert "R$270.00" in text  # ad budget = round(50 x 5.41, -1)
@@ -190,7 +211,7 @@ def test_no_secret_in_output(tmp_path, monkeypatch):
     ])
     ev = [Evidence(url="https://www.googleapis.com/youtube/v3/search?q=a&key=AIzaYoutubeKey987",
                    retrieved=TODAY, provider="youtube")]
-    html, md = read_both(render([pick(evidence=ev)], summary, [], tmp_path, TODAY))
+    html, md = read_both(render([pick(evidence=ev)], summary, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "cj_secret_value_123" not in text
         assert "AIzaYoutubeKey987" not in text
@@ -200,7 +221,7 @@ def test_no_secret_in_output(tmp_path, monkeypatch):
 def test_token_query_param_redacted_without_env(tmp_path, monkeypatch):
     monkeypatch.delenv("ML_REFRESH_TOKEN", raising=False)
     summary = dict(SUMMARY, errors=["ml: 401 https://api.mercadolibre.com/x?access_token=APP_USR-zz99&q=1"])
-    html, md = read_both(render([], summary, [], tmp_path, TODAY))
+    html, md = read_both(render([], summary, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "APP_USR-zz99" not in text and "access_token=REDACTED" in text
 
@@ -208,24 +229,52 @@ def test_token_query_param_redacted_without_env(tmp_path, monkeypatch):
 def test_infinite_roas_is_not_a_number(tmp_path):
     p = pick()
     p = p.model_copy(update={"economics": p.economics.model_copy(update={"break_even_roas": float("inf")})})
-    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "no profit at this price" in text and "inf" not in text.replace("info", "")
 
 
 def test_lists_sorted_by_total_and_capped(tmp_path):
     picks = [pick(name=f"Item {chr(65 + i)}", total=float(10 * i)) for i in range(7)]
-    _, md = read_both(render(picks, SUMMARY, [], tmp_path, TODAY, picks_per_list=5))
+    _, md = read_both(render(picks, SUMMARY, [], tmp_path, TODAY, S))
     shown = re.findall(r"Item [A-G]", md.split("## Brazil")[0])
     order = list(dict.fromkeys(shown))
     assert order == ["Item G", "Item F", "Item E", "Item D", "Item C"]
     assert "Item B" not in md and "Item A" not in md
 
 
+def test_render_requires_settings(tmp_path):
+    # No silent default cap: a caller that forgets Settings fails loudly.
+    with pytest.raises(TypeError):
+        render([], SUMMARY, [], tmp_path, TODAY)
+
+
+def test_list_cap_comes_from_settings(tmp_path):
+    two = Settings(caps=Caps(picks_per_list=2))
+    picks = [pick(name=f"Item {chr(65 + i)}", total=float(10 * i)) for i in range(4)]
+    _, md = read_both(render(picks, SUMMARY, [], tmp_path, TODAY, two))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert list(dict.fromkeys(re.findall(r"Item [A-D]", us_proven))) == ["Item D", "Item C"]
+    assert "Item B" not in md and "Item A" not in md
+    assert "met the evidence bar" not in us_proven  # 2 picks fill a list capped at 2
+
+
+def test_short_list_note_uses_settings_cap(tmp_path):
+    three = Settings(caps=Caps(picks_per_list=3))
+    picks = [pick(name="Item A", total=50.0), pick(name="Item B", total=60.0)]
+    html, md = read_both(render(picks, SUMMARY, [], tmp_path, TODAY, three))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert "Only 2 products met the evidence bar" in us_proven
+    one = Settings(caps=Caps(picks_per_list=1))
+    _, md = read_both(render(picks, SUMMARY, [], tmp_path, TODAY, one))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert "met the evidence bar" not in us_proven and "Item A" not in us_proven
+
+
 def test_html_autoescape_and_safe_links(tmp_path):
     ev = [Evidence(url="javascript:alert(1)", retrieved=TODAY, provider="web", note="<b>x</b>")]
     p = pick(name="<script>alert(1)</script>", evidence=ev)
-    html, _ = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    html, _ = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" in html
     assert 'href="javascript:' not in html
@@ -233,7 +282,7 @@ def test_html_autoescape_and_safe_links(tmp_path):
 
 
 def test_evidence_links_with_retrieved_date(tmp_path):
-    html, md = read_both(render([pick()], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([pick()], SUMMARY, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "https://example.com/review" in text and "2026-11-20" in text
         assert "https://www.youtube.com/results?search_query=x" in text and "2026-11-28" in text
@@ -248,7 +297,7 @@ def test_history_and_summary_sections(tmp_path):
         stock_now=None,
     )
     summary = dict(SUMMARY, errors=["mercadolivre: 403 trends unavailable"])
-    html, md = read_both(render([], summary, [row], tmp_path, TODAY))
+    html, md = read_both(render([], summary, [row], tmp_path, TODAY, S))
     for text in (html, md):
         assert "Old Pick" in text and "150" in text
         assert "missing data" in text and "12" in text
@@ -257,13 +306,13 @@ def test_history_and_summary_sections(tmp_path):
 
 def test_prose_and_risks_rendered(tmp_path):
     p = pick(why="Buyers keep reviewing it.", risks=["Look-alike listings"])
-    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "Buyers keep reviewing it." in text and "Look-alike listings" in text
 
 
 def test_risks_fall_back_to_research_flags(tmp_path):
-    html, md = read_both(render([pick(risks=[])], SUMMARY, [], tmp_path, TODAY))
+    html, md = read_both(render([pick(risks=[])], SUMMARY, [], tmp_path, TODAY, S))
     for text in (html, md):
         assert "ad policy: health claims" in text
 

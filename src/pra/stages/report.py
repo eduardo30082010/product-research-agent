@@ -370,8 +370,10 @@ def _summary_view(summary: dict) -> dict:
 
 
 def build_view(
-    picks: list[Pick], summary: dict, history: list[HistoryRow], today: date, picks_per_list: int = 5
+    picks: list[Pick], summary: dict, history: list[HistoryRow], today: date, settings: Settings
 ) -> dict:
+    """Template data. The list cap comes from settings.caps.picks_per_list; there is no default."""
+    picks_per_list = settings.caps.picks_per_list
     countries = []
     for code, name, currency in COUNTRIES:
         lists = []
@@ -457,10 +459,14 @@ def render(
     history: list[HistoryRow],
     out_dir: Path,
     today: date,
-    picks_per_list: int = 5,
+    settings: Settings,
 ) -> tuple[Path, Path]:
-    """Write out_dir/YYYY-MM-DD/report.html and report.md; return both paths."""
-    view = build_view(picks, summary, history, today, picks_per_list)
+    """Write out_dir/YYYY-MM-DD/report.html and report.md; return both paths.
+
+    `settings` is required so the owner's caps.picks_per_list always applies, both to
+    how many picks each list shows and to when the short-list note appears.
+    """
+    view = build_view(picks, summary, history, today, settings)
     folder = Path(out_dir) / today.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
     html_path, md_path = folder / "report.html", folder / "report.md"
