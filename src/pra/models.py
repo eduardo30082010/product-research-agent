@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -42,3 +42,128 @@ class Freight(BaseModel):
     cost_usd: float | None
     days_max: int | None
     ships_from: str
+
+
+# --- Records shared across tasks (defined up front so tasks can be built in parallel) ---
+
+class Economics(BaseModel):
+    """All money in the country's currency (USD for US, BRL for Brazil)."""
+
+    country: Country
+    currency: Literal["USD", "BRL"]
+    price: float
+    price_source: Literal["competitor_median", "fallback"]
+    product_cost: float
+    shipping: float
+    import_tax: float
+    icms: float
+    payment_fees: float
+    returns: float
+    landed_cost: float
+    contribution: float
+    margin: float
+    break_even_roas: float
+
+
+class Signals(BaseModel):
+    """Demand and competition signals. None means not looked up or unavailable."""
+
+    youtube_quarters: list[int] | None = None  # 4 counts, newest first: 0-90, 90-180, 180-270, 270-365 days
+    store_count: int = 0
+    ml_sold: int | None = None
+    first_seen: date | None = None
+    providers: set[str] = set()
+
+
+class ScoreBreakdown(BaseModel):
+    demand: float
+    economics: float
+    competition: float
+    supplier: float | None = None  # filled after deep research
+    risk: float | None = None  # filled after deep research
+    total: float
+
+
+class Research(BaseModel):
+    demand_summary: str = ""
+    competition_summary: str = ""
+    top_complaints: list[str] = []
+    supplier_notes: str = ""
+    supplier_has_reviews: bool | None = None
+    risk_flags: list[str] = []
+    evidence: list[Evidence] = []
+
+
+class Verdict(BaseModel):
+    candidate_id: str
+    keep: bool
+    reason: str
+
+
+class ShortlistItem(BaseModel):
+    candidate: Candidate
+    country: Country
+    offer: SupplierOffer
+    freight: Freight
+    economics: Economics
+    signals: Signals
+    prescore: float
+
+
+class AdTest(BaseModel):
+    budget: float
+    currency: Literal["USD", "BRL"]
+    pass_rule: str
+
+
+class Pick(BaseModel):
+    candidate: Candidate
+    country: Country
+    list_name: Literal["proven", "emerging"]
+    offer: SupplierOffer
+    freight: Freight
+    economics: Economics
+    signals: Signals
+    research: Research
+    score: ScoreBreakdown
+    confidence: Literal["high", "medium", "low"]
+    why: str = ""
+    risks: list[str] = []
+    ad_test: AdTest
+
+
+class StoredPick(BaseModel):
+    id: int
+    saved_on: date
+    pick: Pick
+
+
+class RawLead(BaseModel):
+    title: str
+    source: Evidence
+    country: Country | None = None
+    price: float | None = None
+
+
+class MLItem(BaseModel):
+    title: str
+    price_brl: float
+    sold: int | None
+    url: str
+
+
+class StoreItem(BaseModel):
+    store: str
+    title: str
+    price: float
+    created_at: datetime
+    url: str
+
+
+class HistoryRow(BaseModel):
+    pick_name: str
+    country: Country
+    age_weeks: int
+    then: Signals
+    now: Signals
+    stock_now: int | None
