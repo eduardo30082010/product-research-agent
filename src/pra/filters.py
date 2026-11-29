@@ -23,7 +23,7 @@ from pra.models import Candidate, Country, Economics, Freight, SupplierOffer
 
 # A keyword edge is any character that is not a letter or digit (Unicode-aware).
 # Hyphens, spaces, brackets and underscores all count as edges.
-_ALNUM = r"[^\W_]"
+_ALNUM = r"[^\W\d_]"  # letters only: "Bluetooth5.0" still matches "bluetooth"
 
 
 def _plural_alternatives(word: str) -> list[str]:

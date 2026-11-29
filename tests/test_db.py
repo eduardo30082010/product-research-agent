@@ -352,3 +352,11 @@ def test_fx_stored_with_run(tmp_path):
     assert load_fx(c, r.id) is None
     save_fx(c, r.id, 5.41)
     assert load_fx(c, r.id) == 5.41
+
+
+def test_redact_header_and_json_tokens():
+    from pra.db import redact
+
+    out = redact('CJ-Access-Token: abcdef123456 failed; {"access_token": "APP_USR-123456"}')
+    assert "abcdef123456" not in out
+    assert "APP_USR-123456" not in out

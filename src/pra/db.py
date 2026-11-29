@@ -36,6 +36,11 @@ SECRET_PARAM_PATTERN = re.compile(
 )
 BEARER_PATTERN = re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 REDACTED = "[redacted]"
+# Header style ("CJ-Access-Token: x") and JSON style ("access_token": "x") secrets.
+SECRET_HEADER_PATTERN = re.compile(
+    r"\b([\w-]*(?:token|key|secret)[\w-]*)(\"?\s*:\s*\"?)([^\s\",;}]+)",
+    re.IGNORECASE,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -312,6 +317,7 @@ def redact(message: str) -> str:
         if len(value) >= 4:
             message = message.replace(value, REDACTED)
     message = SECRET_PARAM_PATTERN.sub(lambda m: f"{m.group(1)}={REDACTED}", message)
+    message = SECRET_HEADER_PATTERN.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", message)
     return BEARER_PATTERN.sub(lambda m: f"{m.group(1)} {REDACTED}", message)
 
 

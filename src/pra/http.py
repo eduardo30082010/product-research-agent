@@ -7,11 +7,16 @@ Error messages hold only host and path, never the query string, which can carry 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import weakref
 from typing import Any
 
 import httpx
+
+# httpx logs every request URL at INFO, and some URLs carry API keys (YouTube key=...).
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 MIN_INTERVAL = 1.0  # seconds between two requests to the same host
 BACKOFF = (2, 4, 8)  # seconds to wait before retry 1, 2 and 3

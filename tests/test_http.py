@@ -132,3 +132,17 @@ async def test_post_json_sends_body(clock):
         async with make_client() as c:
             assert await post_json(c, URL, json={"a": 1}) == {"done": 1}
     assert route.calls.last.request.content == b'{"a":1}'
+
+
+def test_httpx_logger_does_not_log_request_urls():
+    import logging
+
+    import importlib
+
+    import pra.http
+
+    logging.getLogger().setLevel(logging.INFO)  # an app that logs at INFO
+    importlib.reload(pra.http)
+    # httpx logs full request URLs (YouTube key=...) at INFO; it must stay quiet.
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING

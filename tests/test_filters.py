@@ -251,3 +251,10 @@ def test_thresholds_are_configurable():
 def test_country_mismatch_is_a_caller_bug():
     with pytest.raises(ValueError):
         hard_filter(offer(), fr(country="US"), econ(country="BR"), "BR", TH)
+
+
+def test_keyword_fused_to_version_number():
+    kw = ["bluetooth", "battery"]
+    assert keyword_excluded("Bluetooth5.0 phone stand", kw) == "bluetooth"
+    assert keyword_excluded("Desk lamp 2000mAh battery", kw) == "battery"
+    assert keyword_excluded("Batteryless clock", kw) is None
