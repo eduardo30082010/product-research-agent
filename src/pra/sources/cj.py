@@ -33,6 +33,7 @@ from pra.models import Country, Freight, SupplierOffer
 BASE = "https://developers.cjdropshipping.com/api2.0/v1/"
 DEFAULT_TOKEN_PATH = ROOT / "data" / "cj_token.json"
 DEFAULT_MAX_DAYS: dict[str, int] = {"US": 12, "BR": 15}  # Settings.thresholds.max_days_us / max_days_br
+DEFAULT_MIN_STOCK = 200  # Settings.thresholds.min_stock
 TOKEN_MARGIN = timedelta(hours=1)  # renew a token this long before it expires
 AUTH_ERRORS = {1600001, 1600002}  # invalid or missing access token
 RATE_ERRORS = {1600200}  # "Too much request"
@@ -56,12 +57,14 @@ class CJClient:
         *,
         token_path: Path | None = None,
         max_days: dict[str, int] | None = None,
+        min_stock: int = DEFAULT_MIN_STOCK,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self.client = client
         self.api_key = api_key or ""
         self.token_path = Path(token_path) if token_path else DEFAULT_TOKEN_PATH
         self.max_days = {**DEFAULT_MAX_DAYS, **(max_days or {})}
+        self.min_stock = min_stock
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.errors: list[str] = []
         self._token: dict | None = None
@@ -113,13 +116,17 @@ class CJClient:
     async def freight(self, vid: str, country: Country, *, stock: dict[str, int] | None = None) -> Freight:
         """Shipping for one unit to `country`.
 
-        Quotes from a warehouse in `country` when it holds stock, and from China. Picks the cheapest
-        option within the country's delivery limit, else the fastest. No option means cost and days
+        Quotes from a warehouse in `country` when it holds at least `min_stock` units, and from
+        China. Only options from a warehouse with at least `min_stock` units compete, unless no
+        warehouse has that many; a thinner one would fail the stock filter as ships_from.
+        Brazil takes a Brazilian-warehouse option within the delivery limit first: shipping from
+        abroad adds import tax and ICMS on product plus shipping. Otherwise the cheapest option
+        within the country's delivery limit wins, else the fastest. No option means cost and days
         are None (unknown). Pass `stock` (an offer's stock_by_country) to save a stock lookup.
         """
         if stock is None:
             stock = await self.stock(vid)
-        starts = ([country] if stock.get(country, 0) > 0 else []) + ["CN"]
+        starts = ([country] if stock.get(country, 0) >= self.min_stock else []) + ["CN"]
         options: list[_Option] = []
         failures: list[SourceError] = []
         for start in starts:
@@ -133,7 +140,13 @@ class CJClient:
                 options.append(_Option(start, _number(o.get("logisticPrice")), _days_max(o.get("logisticAging"))))
         if not options and failures:
             raise failures[0]
-        best = _choose(options, self.max_days[country])
+        stocked = [o for o in options if stock.get(o.start, 0) >= self.min_stock]
+        candidates = stocked or options
+        limit = self.max_days[country]
+        best = None
+        if country == "BR":
+            best = _cheapest_within([o for o in candidates if o.start == "BR"], limit)
+        best = best or _choose(candidates, limit)
         if best is None:
             return Freight(country=country, cost_usd=None, days_max=None, ships_from="CN")
         return Freight(country=country, cost_usd=best.price, days_max=best.days, ships_from=best.start)
@@ -319,13 +332,18 @@ def _fresh(expiry: Any, now: datetime) -> bool:
     return when - TOKEN_MARGIN > now
 
 
+def _cheapest_within(options: list[_Option], limit: int) -> _Option | None:
+    within = [o for o in options if o.price is not None and o.days is not None and o.days <= limit]
+    return min(within, key=lambda o: (o.price, o.days)) if within else None
+
+
 def _choose(options: list[_Option], limit: int) -> _Option | None:
     """Cheapest option within `limit` days, else the fastest, else the cheapest with unknown days."""
+    best = _cheapest_within(options, limit)
+    if best is not None:
+        return best
     priced = [o for o in options if o.price is not None]
     timed = [o for o in priced if o.days is not None]
-    within = [o for o in timed if o.days <= limit]
-    if within:
-        return min(within, key=lambda o: (o.price, o.days))
     if timed:
         return min(timed, key=lambda o: (o.days, o.price))
     if priced:

@@ -247,8 +247,77 @@ async def test_cj_freight_without_options_is_unknown(mock, cj):
 
 
 async def test_cj_freight_looks_up_stock_when_not_given(mock, cj):
-    f = await cj.freight(VID, "US")  # stock fixture has 36 units in a US warehouse
+    f = await cj.freight(VID, "US")  # stock fixture: CN 10877, US 36 (below min_stock 200)
     assert mock["stock"].call_count == 1
     starts = [json.loads(c.request.content)["startCountryCode"] for c in mock["freight"].calls]
-    assert starts == ["US", "CN"]
-    assert f.cost_usd == 4.71 and f.days_max == 5
+    assert starts == ["CN"]
+    assert (f.cost_usd, f.days_max, f.ships_from) == (4.71, 5, "CN")
+
+
+def by_start(quotes: dict[str, list[dict]]):
+    """A freightCalculate side effect that answers per startCountryCode."""
+    def answer(request):
+        return httpx.Response(200, json=ok(quotes[json.loads(request.content)["startCountryCode"]]))
+    return answer
+
+
+@pytest.mark.parametrize("country", ["US", "BR"])
+async def test_cj_freight_ignores_token_local_stock(mock, cj, country):
+    """A local warehouse below min_stock must not become ships_from: the stock filter would reject it."""
+    mock["freight"].mock(side_effect=by_start({
+        country: [option("Local", 3.00, "2-5")],
+        "CN": [option("CJPacket", 4.71, "7-10")],
+    }))
+    f = await cj.freight(VID, country, stock={"CN": 10877, country: 3 if country == "BR" else 36})
+    assert (f.cost_usd, f.days_max, f.ships_from) == (4.71, 10, "CN")
+    starts = [json.loads(c.request.content)["startCountryCode"] for c in mock["freight"].calls]
+    assert starts == ["CN"]
+
+
+async def test_cj_freight_local_stock_at_min_stock_is_quoted(mock, cj):
+    mock["freight"].mock(side_effect=by_start({
+        "US": [option("Local", 3.00, "2-5")],
+        "CN": [option("CJPacket", 4.71, "7-10")],
+    }))
+    f = await cj.freight(VID, "US", stock={"CN": 10877, "US": 200})
+    assert (f.cost_usd, f.days_max, f.ships_from) == (3.00, 5, "US")
+
+
+async def test_cj_freight_min_stock_is_configurable(mock, tmp_path):
+    async with make_client() as c:
+        cj = CJClient(c, KEY, token_path=tmp_path / "t.json", min_stock=30, now=lambda: NOW)
+        mock["freight"].mock(side_effect=by_start({
+            "US": [option("Local", 3.00, "2-5")],
+            "CN": [option("CJPacket", 4.71, "7-10")],
+        }))
+        f = await cj.freight(VID, "US", stock={"CN": 10877, "US": 36})
+    assert f.ships_from == "US"
+
+
+async def test_cj_freight_prefers_start_with_enough_stock(mock, cj):
+    """CN is cheaper but holds too few units; the stocked US warehouse is the one that can sell."""
+    mock["freight"].mock(side_effect=by_start({
+        "US": [option("Local", 6.00, "2-5")],
+        "CN": [option("CJPacket", 3.00, "7-10")],
+    }))
+    f = await cj.freight(VID, "US", stock={"CN": 5, "US": 500})
+    assert (f.cost_usd, f.days_max, f.ships_from) == (6.00, 5, "US")
+
+
+async def test_cj_freight_brazil_prefers_local_warehouse_over_cheaper_import(mock, cj):
+    """From CN, Brazil adds 60% import tax and 17% ICMS on product + shipping; from BR, neither."""
+    mock["freight"].mock(side_effect=by_start({
+        "BR": [option("Correios", 8.00, "3-8")],
+        "CN": [option("CJPacket Ordinary", 5.00, "9-15")],
+    }))
+    f = await cj.freight(VID, "BR", stock={"CN": 10877, "BR": 500})
+    assert (f.cost_usd, f.days_max, f.ships_from) == (8.00, 8, "BR")
+
+
+async def test_cj_freight_brazil_local_too_slow_falls_back_to_import(mock, cj):
+    mock["freight"].mock(side_effect=by_start({
+        "BR": [option("Correios slow", 2.00, "16-20")],
+        "CN": [option("CJPacket Ordinary", 5.00, "9-15")],
+    }))
+    f = await cj.freight(VID, "BR", stock={"CN": 10877, "BR": 500})
+    assert (f.cost_usd, f.days_max, f.ships_from) == (5.00, 15, "CN")
