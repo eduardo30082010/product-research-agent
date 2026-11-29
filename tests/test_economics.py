@@ -94,9 +94,24 @@ def test_infinite_roas_survives_json_checkpoint():
     assert Economics.model_validate_json(e.model_dump_json()).break_even_roas == math.inf
 
 
-def test_missing_freight_cost_raises():
-    with pytest.raises(ValueError, match="freight cost"):
-        compute_economics(offer(cost=8), freight("US", None, "CN"), "US", [40.0], 5.0, COSTS)
+# --- Review finding: unknown freight cost must not crash the filter stage ---
+# The plan runs economics before hard_filter (Task 13 filter stage), so a CJ quote
+# with no price must come back as "unknown" (None), never as an exception.
+
+def test_missing_freight_cost_is_unknown_not_crash():
+    assert compute_economics(offer(cost=8), freight("US", None, "CN"), "US", [40.0], 5.0, COSTS) is None
+
+
+def test_missing_br_freight_cost_is_unknown_not_crash():
+    # Common for some BR routes: CJ's calculator returns no price for the pair.
+    assert compute_economics(offer(cost=8), freight("BR", None, "CN"), "BR", [300.0], 5.0, COSTS) is None
+    assert compute_economics(offer(cost=8), freight("BR", None, "BR"), "BR", [], 5.0, COSTS) is None
+
+
+def test_missing_freight_days_still_prices():
+    # Unknown delivery days do not affect money; hard_filter reports them as "missing data".
+    e = compute_economics(offer(cost=8), freight("US", 6, "CN", days_max=None), "US", [40.0], 5.0, COSTS)
+    assert e is not None and e.landed_cost == pytest.approx(20.0)
 
 
 def test_freight_country_must_match():

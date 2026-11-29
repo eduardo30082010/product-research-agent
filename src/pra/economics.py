@@ -2,10 +2,10 @@
 
 All arithmetic is here, in code. Models never compute money.
 
-Preconditions: callers run the "missing data" check before economics. A freight
-quote without a cost cannot be priced, so compute_economics raises ValueError
-for it rather than guessing; the filter stage turns that case into the
-"missing data" reason first.
+Unknown inputs: a freight quote without a cost cannot be priced, so
+compute_economics returns None ("unknown") for it instead of guessing or
+raising. The filter stage runs economics before hard_filter, passes the None
+through, and hard_filter reports it as "missing data".
 """
 
 from __future__ import annotations
@@ -26,15 +26,18 @@ def compute_economics(
     competitor_prices: list[float],
     fx_usd_brl: float,
     costs: Costs,
-) -> Economics:
-    """Return the unit economics in the country's currency.
+) -> Economics | None:
+    """Return the unit economics in the country's currency, or None if unknown.
+
+    None means the freight cost is unknown (CJ gave no quote for the route);
+    the caller treats it as "missing data", never as a crash.
 
     competitor_prices must already be in the country's currency (USD for US,
     BRL for Brazil). fx_usd_brl converts the supplier's USD costs for Brazil
     and is ignored for the US.
     """
     if freight.cost_usd is None:
-        raise ValueError("freight cost is unknown; filter missing data before economics")
+        return None
     if freight.country != country:
         raise ValueError(f"freight country {freight.country} does not match {country}")
 
