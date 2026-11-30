@@ -5,6 +5,7 @@ Order of work:
    rising products per country with a source URL each, plus up to 10 Shopify
    competitor stores per country. It runs first, so a plan usage limit pauses the
    run before any other source is spent. Searches used come off ctx.searches_left.
+   The prompt's search allowance fits the turn cap and leaves room for one retry.
 2. CJ search, page 1, for each seed keyword of each category (country None: CJ
    supplies both markets).
 3. Mercado Livre trend terms for each configured category (country BR).
@@ -45,7 +46,7 @@ DEFAULT_STORES_PATH = ROOT / "config" / "competitor_stores.toml"
 STORE_WINDOW_DAYS = 90  # store products added this recently count as leads
 STORE_ITEMS_CAP = 50  # newest leads per store, so one big store cannot flood the Haiku batches
 WEB_MAX_TURNS = 8
-WEB_SEARCH_SHARE = 10  # searches this stage may ask for; deep research needs the rest
+WEB_SEARCH_SHARE = 10  # most searches this stage may spend, retry included; deep research needs the rest
 WEB_PRODUCTS_PER_COUNTRY = 30
 WEB_STORES_PER_COUNTRY = 10
 ML_LISTING_URL = "https://lista.mercadolivre.com.br/"
@@ -96,7 +97,8 @@ Useful pages: Amazon best-seller and movers lists, TikTok trend pages, Mercado L
 best-seller lists, recent news and reviews.
 
 Search budget: this run has {left} web searches left in total. Use at most {allowance}
-of them for this task, then answer with what you found.
+web searches for this task. Once you have used {allowance}, stop searching and answer
+at once with what you found.
 
 For each country:
 - "products": up to {WEB_PRODUCTS_PER_COUNTRY} currently rising products across the three
@@ -196,10 +198,22 @@ def _evidence(ctx, url: str, provider: str, note: str) -> Evidence:
 # --- sources -----------------------------------------------------------------------
 
 
+def _web_allowance(left: int) -> int:
+    """Searches one web research attempt may use.
+
+    Each sequential search takes a turn and the JSON answer needs one more, so the
+    allowance leaves two of WEB_MAX_TURNS free: a run that hits the turn cap returns no
+    JSON. ask_json reruns the whole call with the same prompt when the reply fails
+    validation, so one attempt gets half of what the stage may spend, and the two
+    together stay within WEB_SEARCH_SHARE and the run's remaining budget.
+    """
+    return max(1, min(min(left, WEB_SEARCH_SHARE) // 2, WEB_MAX_TURNS - 2))
+
+
 async def _web(ctx) -> tuple[list[RawLead], dict[Country, list[str]]]:
     left = ctx.searches_left
     reply, used = await ctx.llm.ask_json(
-        _web_prompt(left, min(left, WEB_SEARCH_SHARE)),
+        _web_prompt(left, _web_allowance(left)),
         WebReply,
         model=ctx.settings.models.research,
         tools=["WebSearch"],

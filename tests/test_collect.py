@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from datetime import date, datetime, timedelta, timezone
 
@@ -168,6 +169,26 @@ async def test_collect_spends_search_budget(tmp_path, shopify):
         ("Under-sink organizer", "US", "https://www.amazon.com/movers/home"),
         ("Garrafa térmica", "BR", "https://www.mercadolivre.com.br/mais-vendidos"),
     }
+
+
+@pytest.mark.parametrize("searches_left", [40, 3])
+async def test_web_search_allowance_fits_turn_cap_and_retry(tmp_path, shopify, searches_left):
+    # Each sequential search takes a turn and the JSON answer needs one more, so the
+    # allowance named in the prompt must leave room for the answer within max_turns.
+    # ask_json may run the whole call a second time with the same prompt, so two
+    # attempts together must stay within the stage's share and the run's budget.
+    ctx = make_ctx(replies=[("no json", 0), web_reply()], searches_left=searches_left)
+
+    await collect(ctx, stores_path=tmp_path / "stores.toml")
+
+    raw = ctx.llm.raw
+    for prompt, turns in zip(raw.prompts, raw.max_turns, strict=True):
+        named = re.findall(r"Use at most (\d+)", prompt)
+        assert named, "the prompt must name this call's search allowance"
+        allowance = int(named[0])
+        assert 1 <= allowance <= turns - 2
+        assert 2 * allowance <= min(searches_left, collect_mod.WEB_SEARCH_SHARE)
+        assert f"{searches_left} web searches left" in prompt  # the run total is still stated
 
 
 async def test_search_budget_never_goes_below_zero(tmp_path, shopify):
