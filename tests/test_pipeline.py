@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import re
 import sys
 from datetime import date, datetime, timedelta
@@ -20,7 +21,7 @@ from pra import db, pipeline
 from pra.config import Caps, Settings
 from pra.http import SourceError
 from pra.llm import ClaudeLLM, UsageLimitError
-from pra.models import Freight, MLItem, StoreItem, SupplierOffer
+from pra.models import Candidate, Evidence, Freight, MLItem, StoreItem, SupplierOffer
 from pra.sources.cj import CJClient
 from pra.sources.mercadolivre import MLClient
 from pra.stages import Ctx
@@ -35,18 +36,19 @@ US_STORE = "https://us-store.example.com"
 BR_STORE = "https://br-store.example.com"
 OLD = datetime(2025, 1, 10, 12, 0)  # store products this old are not collect leads
 
-# name -> category, keywords, CJ product weight (None: CJ has no supplier), YouTube counts
+# name -> category, English keywords, Portuguese search terms, CJ product weight (None: CJ has
+# no supplier), YouTube counts
 WORLD = {
     "Posture Corrector": dict(category="fitness", keywords=["posture corrector", "back brace"],
-                              weight=0.3, youtube=[12, 6, 5, 4]),  # proven in US and BR
+                              pt=["corretor postural"], weight=0.3, youtube=[12, 6, 5, 4]),  # proven in US and BR
     "Cable Organizer": dict(category="electronics_accessory", keywords=["cable organizer", "cord holder"],
-                            weight=0.2, youtube=[8, 0, 0, 0]),  # emerging in US and BR
+                            pt=["organizador de cabos"], weight=0.2, youtube=[8, 0, 0, 0]),  # emerging in US and BR
     "Phone Stand": dict(category="electronics_accessory", keywords=["phone stand", "phone holder"],
-                        weight=3.0, youtube=[5, 5, 5, 5]),  # too heavy
+                        pt=["suporte de celular"], weight=3.0, youtube=[5, 5, 5, 5]),  # too heavy
     "Yoga Mat": dict(category="fitness", keywords=["yoga mat", "exercise mat"],
-                     weight=1.0, youtube=[9, 8, 7, 6]),  # the model check excludes it
+                     pt=["tapete de yoga"], weight=1.0, youtube=[9, 8, 7, 6]),  # the model check excludes it
     "Door Stopper": dict(category="home", keywords=["door stopper", "door wedge"],
-                         weight=None, youtube=[3, 3, 3, 3]),  # no CJ supplier
+                         pt=["trava de porta"], weight=None, youtube=[3, 3, 3, 3]),  # no CJ supplier
 }
 ALIASES = {"corretor postural": "Posture Corrector"}
 
@@ -59,11 +61,15 @@ CATALOGS = {
         StoreItem(store=US_STORE, title="Garden Hose", price=30.0, created_at=OLD,
                   url=f"{US_STORE}/products/garden-hose"),
     ],
-    BR_STORE: [
-        StoreItem(store=BR_STORE, title="Posture Corrector Original", price=300.0, created_at=OLD,
-                  url=f"{BR_STORE}/products/posture-corrector"),
+    BR_STORE: [  # a Brazilian store titles its products in Portuguese
+        StoreItem(store=BR_STORE, title="Corretor Postural Original", price=300.0, created_at=OLD,
+                  url=f"{BR_STORE}/products/corretor-postural"),
     ],
 }
+# A US store whose title for the posture corrector names neither the product nor a keyword.
+BRACE_STORE = "https://brace-store.example.com"
+BRACE = StoreItem(store=BRACE_STORE, title="Upper Back Posture Support Brace", price=42.0, created_at=OLD,
+                  url=f"{BRACE_STORE}/products/upper-back-brace")
 
 SETTINGS = Settings(seed_keywords={}, mercadolivre_categories={})
 ML_NOTE = "Mercado Livre not configured: Brazil trend and price signals skipped"
@@ -84,19 +90,25 @@ def block(prompt: str, tag: str):
 class FakeClaude:
     """Answers each reply schema from the prompt. Records calls by schema name.
 
-    limits={"ResearchReply": 2} raises UsageLimitError on the 2nd research call; schema names
-    in `forbid` must not be asked at all; products named in `excluded` fail the model check.
-    match="silent" answers the title match for no product, match="invalid" gives no valid reply.
+    limits={"ResearchReply": 2} raises UsageLimitError on the 2nd research call; boom={"CriticReply":
+    exc} raises exc on every critic call; schema names in `forbid` must not be asked at all; products
+    named in `excluded` fail the model check. The title match picks listings whose title holds the
+    product name or a keyword, plus the titles in also_match[name]. match="silent" answers the title
+    match for no product, match="invalid" gives no valid reply.
     """
 
-    def __init__(self, *, limits=None, forbid=(), excluded=("Yoga Mat",), match="normal"):
+    def __init__(self, *, limits=None, forbid=(), excluded=("Yoga Mat",), match="normal", also_match=None,
+                 boom=None):
         self.limits = dict(limits or {})
         self.forbid = set(forbid)
         self.excluded = set(excluded)
         self.match = match
+        self.also_match = {name: {t.lower() for t in titles} for name, titles in (also_match or {}).items()}
+        self.boom = dict(boom or {})
         self.calls: list[str] = []
         self.models: list[tuple[str, str]] = []
         self.researched: list[tuple[str, str]] = []
+        self.checked: list[str] = []  # products the exclusion check answered
 
     async def ask_json(self, prompt, schema, *, model, tools=None, max_turns=1):
         name = schema.__name__
@@ -106,6 +118,8 @@ class FakeClaude:
             raise AssertionError(f"{name} must not be asked on this run")
         if self.limits.get(name) == self.calls.count(name):
             raise UsageLimitError(f"fake plan limit during {name}")
+        if name in self.boom:
+            raise self.boom[name]
         result = getattr(self, "_" + name)(prompt)
         data, used = result if isinstance(result, tuple) else (result, 0)
         if data is None:  # what ClaudeLLM returns after a failed repair retry
@@ -128,6 +142,9 @@ class FakeClaude:
         return {"products": [{"name": n, "category": WORLD[n]["category"], "keywords": WORLD[n]["keywords"],
                               "lead_indexes": idx} for n, idx in groups.items()]}
 
+    def _TermsReply(self, prompt):
+        return {"products": [{"ref": p["ref"], "terms": WORLD[p["name"]]["pt"]} for p in block(prompt, "products")]}
+
     def _MatchReply(self, prompt):
         if self.match == "invalid":
             return None
@@ -135,13 +152,16 @@ class FakeClaude:
             return {"products": []}
         rows = []
         for product in block(prompt, "products"):
-            want = product["name"].lower()
+            wants = [product["name"].lower(), *(k.lower() for k in product["keywords"])]
+            extra = self.also_match.get(product["name"], set())
             rows.append({"ref": product["ref"],
-                         "matches": [x["i"] for x in product["listings"] if want in x["title"].lower()]})
+                         "matches": [x["i"] for x in product["listings"]
+                                     if any(w in x["title"].lower() for w in wants) or x["title"].lower() in extra]})
         return {"products": rows}
 
     def _ExclusionCheck(self, prompt):
         name = block(prompt, "product")["name"]
+        self.checked.append(name)
         if name in self.excluded:
             return {"excluded": True, "unsure": False, "reason": "looks like a branded design"}
         return {"excluded": False, "unsure": False, "reason": "home or fitness product, no battery"}
@@ -188,9 +208,11 @@ DECOY = SupplierOffer(cj_pid="P-decoy", cj_vid="V-decoy", title="Garden Gnome St
 
 
 class FakeCJ:
-    def __init__(self, *, forbid=False, no_offers=False, search_error=None, freight_error=None, freight_boom=None):
+    def __init__(self, *, forbid=False, no_offers=False, search_error=None, freight_error=None, freight_boom=None,
+                 decoy_only=()):
         self.forbid = forbid
         self.no_offers = no_offers
+        self.decoy_only = set(decoy_only)  # products whose CJ search finds only an unrelated product
         self.search_error = search_error  # text in a search keyword that raises SourceError
         self.freight_error = freight_error  # (vid, country) that raises SourceError
         self.freight_boom = freight_boom  # exception raised by every freight call
@@ -208,6 +230,8 @@ class FakeCJ:
             return []
         for name, spec in WORLD.items():
             if name.lower() in keyword.lower() and spec["weight"] is not None:
+                if name in self.decoy_only:
+                    return [DECOY]
                 return [DECOY, make_offer(name, spec["weight"])]  # best title match is second
         return []
 
@@ -302,6 +326,19 @@ def web(monkeypatch):
     return fakes
 
 
+# Model calls made before the research stage (collect, normalize and filter).
+BEFORE_RESEARCH = frozenset({"WebReply", "GroupReply", "TermsReply", "MatchReply", "ExclusionCheck"})
+
+
+def forbid_web(monkeypatch):
+    """Store catalogs and YouTube must not be read again (a resumed run past the signals stage)."""
+    shop, yt = FakeShopify(forbid=True), FakeYouTube(forbid=True)
+    monkeypatch.setattr(pipeline, "fetch_catalog", shop)
+    monkeypatch.setattr(pipeline, "quarter_counts", yt)
+    monkeypatch.setattr(collect_mod, "fetch_catalog", shop)
+    return shop, yt
+
+
 def factory(llm, cj, ml, *, fx=5.0, settings=SETTINGS, youtube_key=YT_KEY, stores=None, asynchronous=False):
     def make(conn, run):
         return Ctx(settings=settings, conn=conn, run_id=run.id, llm=llm, http=HTTP, cj=cj, ml=ml,
@@ -375,8 +412,13 @@ async def test_full_run_writes_report(tmp_path, web, capsys):
     assert posture_us["economics"]["price"] == 45.0 and posture_br["economics"]["price"] == 350.0
     assert posture_us["signals"]["store_count"] == 1 and posture_us["signals"]["ml_sold"] is None
     assert posture_br["signals"]["ml_sold"] == 120  # only the matched Mercado Livre listing counts
+    # The Brazilian store's Portuguese title counts through the Portuguese search term.
+    assert posture_br["signals"]["store_count"] == 1
     assert set(posture_br["signals"]["providers"]) == {"cj", "youtube", "shopify", "mercadolivre", "web"}
     assert posture_us["signals"]["first_seen"] is not None and posture_us["why"]
+    # The Brazil pick keeps its Portuguese term, so tracking measures the store count the same way.
+    assert "corretor postural" in posture_br["candidate"]["keywords"]
+    assert "corretor postural" not in posture_us["candidate"]["keywords"]
 
     md = report_md(tmp_path)
     assert "Posture Corrector" in md and "Cable Organizer" in md
@@ -386,12 +428,14 @@ async def test_full_run_writes_report(tmp_path, web, capsys):
     assert "Web searches used: 11" in md  # 3 in collect, 2 per deep dive
     assert "$45.00" in md and "R$350.00" in md  # competitor medians from the store and Mercado Livre
     assert f"{US_STORE}/products/posture-corrector-pro" in md  # each price carries its source
-    assert "https://produto.mercadolivre.com.br/MLB-posture-corrector" in md
+    assert "https://produto.mercadolivre.com.br/MLB-corretor-postural" in md
     assert "MLB-capa" not in md and DECOY.url not in md  # unmatched listings and offers are not evidence
 
-    # Batched model calls: one title-match call (Haiku), one exclusion check per candidate that
-    # passed the hard filter in a country, one research call per shortlisted item.
-    assert llm.calls.count("MatchReply") == 1
+    # Batched model calls: one Portuguese-terms call and one title-match call (Haiku), one
+    # exclusion check per candidate that passed the hard filter in a country, one research call
+    # per shortlisted item.
+    assert llm.calls.count("TermsReply") == 1 and llm.calls.count("MatchReply") == 1
+    assert ("TermsReply", SETTINGS.models.extract) in llm.models
     assert ("MatchReply", SETTINGS.models.extract) in llm.models
     assert llm.calls.count("ExclusionCheck") == 3
     assert llm.calls.count("ResearchReply") == 4
@@ -401,8 +445,9 @@ async def test_full_run_writes_report(tmp_path, web, capsys):
     assert sorted(cj.search_calls) == sorted(" ".join(spec["keywords"]) for spec in WORLD.values())
     assert sorted(web.yt.calls) == ["Cable Organizer", "Posture Corrector"]
     assert sorted(web.shop.calls) == [BR_STORE, US_STORE]
-    assert "Phone Stand" not in ml.search_calls  # failed on weight before any price lookup
-    assert "Door Stopper" not in ml.search_calls  # no supplier
+    # Mercado Livre is searched in Portuguese, once per product that still needs a Brazil price:
+    # not the phone stand (failed on weight before any price lookup) or the door stopper (no supplier).
+    assert sorted(ml.search_calls) == ["corretor postural", "organizador de cabos", "tapete de yoga"]
 
     out = capsys.readouterr().out
     assert str(folder / "report.html") in out
@@ -418,11 +463,8 @@ async def test_usage_limit_pauses_then_resumes(tmp_path, web, monkeypatch):
     conn.close()
 
     # Second process, 5 hours later: everything up to the shortlist comes from the checkpoints.
-    shop, yt = FakeShopify(forbid=True), FakeYouTube(forbid=True)
-    monkeypatch.setattr(pipeline, "fetch_catalog", shop)
-    monkeypatch.setattr(pipeline, "quarter_counts", yt)
-    monkeypatch.setattr(collect_mod, "fetch_catalog", shop)
-    second = FakeClaude(forbid={"WebReply", "GroupReply", "MatchReply", "ExclusionCheck"})
+    shop, yt = forbid_web(monkeypatch)
+    second = FakeClaude(forbid=BEFORE_RESEARCH)
     cj, ml = FakeCJ(forbid=True), FakeML(forbid=True)
     assert await run_once(tmp_path, second, cj, ml, now=NOW + timedelta(hours=5)) == 0
 
@@ -440,7 +482,7 @@ async def test_usage_limit_pauses_then_resumes(tmp_path, web, monkeypatch):
 
 async def test_resume_after_critic_reuses_verdicts(tmp_path, web):
     first = FakeClaude(limits={"ProseReply": 1})
-    ml = FakeML(fail_for={"Cable Organizer"})
+    ml = FakeML(fail_for={"organizador de cabos"})
     assert await run_once(tmp_path, first, FakeCJ(), ml) == 75
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "paused"
@@ -448,8 +490,7 @@ async def test_resume_after_critic_reuses_verdicts(tmp_path, web):
     assert picks_in_db(conn) == []  # picks are stored only with their prose
     conn.close()
 
-    second = FakeClaude(forbid={"WebReply", "GroupReply", "MatchReply", "ExclusionCheck",
-                                "ResearchReply", "CriticReply"})
+    second = FakeClaude(forbid=BEFORE_RESEARCH | {"ResearchReply", "CriticReply"})
     assert await run_once(tmp_path, second, FakeCJ(forbid=True), FakeML(forbid=True),
                           now=NOW + timedelta(hours=5)) == 0
     assert second.calls == ["ProseReply"]
@@ -484,12 +525,162 @@ async def test_usage_limit_in_filter_resumes_without_repeating_cj(tmp_path, web)
     assert "Web searches used: 11" in md  # the 3 searches collect spent in the first process count
 
 
+async def test_usage_limit_in_filter_does_not_repeat_model_calls(tmp_path, web):
+    first = FakeClaude(limits={"ExclusionCheck": 3})  # the 3rd exclusion check hits the plan limit
+    assert await run_once(tmp_path, first, FakeCJ(), FakeML()) == 75
+    assert first.calls.count("TermsReply") == 1 and first.calls.count("MatchReply") == 1
+    assert first.checked == ["Posture Corrector", "Cable Organizer"]
+
+    # The terms, title matches and exclusion verdicts were saved as they returned: the resumed
+    # filter asks only the check that was cut off, and searches Mercado Livre no more.
+    second = FakeClaude(forbid={"WebReply", "GroupReply", "TermsReply", "MatchReply"})
+    ml = FakeML(forbid=True)
+    assert await run_once(tmp_path, second, FakeCJ(forbid=True), ml, now=NOW + timedelta(hours=5)) == 0
+    assert second.checked == ["Yoga Mat"]
+    assert ml.search_calls == []
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "done"
+    picks = picks_by_name(conn)
+    assert len(picks) == 4
+    assert picks[("Posture Corrector", "BR")]["economics"]["price"] == 350.0  # the saved match still prices it
+    assert "https://produto.mercadolivre.com.br/MLB-corretor-postural" in report_md(tmp_path)
+
+
+async def test_crash_resumes_from_the_last_finished_stage(tmp_path, web, monkeypatch, capsys):
+    crash = RuntimeError("Command failed with exit code 1 (claude CLI)")  # a transient SDK or CLI failure
+    assert await run_once(tmp_path, FakeClaude(boom={"CriticReply": crash}), FakeCJ(), FakeML()) == 1
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "paused"  # kept open for the next start, unlike a closed run
+    assert stage_done(conn) == "research"
+    conn.close()
+    assert "again to resume" in capsys.readouterr().out
+
+    # The next start (a Task Scheduler retry or a manual run) reuses every checkpoint: the four
+    # deep dives already paid for are not asked again.
+    forbid_web(monkeypatch)
+    second = FakeClaude(forbid=BEFORE_RESEARCH | {"ResearchReply"})
+    assert await run_once(tmp_path, second, FakeCJ(forbid=True), FakeML(forbid=True),
+                          now=NOW + timedelta(hours=5)) == 0
+    assert second.calls == ["CriticReply", "ProseReply"]
+    conn = open_db(tmp_path)
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+    assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
+    md = report_md(tmp_path)
+    assert "Command failed with exit code 1" in md  # the crash is listed in the run summary
+    assert "Traceback" not in md  # as one line; the traceback stays in the database
+
+
+async def test_run_that_keeps_crashing_is_closed_after_three_tries(tmp_path, web, capsys):
+    for attempt in (1, 2, 3):
+        cj = FakeCJ(freight_boom=RuntimeError("freight parser bug"))
+        assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), now=NOW + timedelta(hours=5 * attempt)) == 1
+        conn = open_db(tmp_path)
+        assert db.status_of(conn, 1) == ("failed" if attempt == 3 else "paused")
+        assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+        conn.close()
+    assert "starts a new run" in capsys.readouterr().out
+
+    # A bug that fails the same way every time does not loop: the closed run is not resumed.
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=NOW + timedelta(hours=20)) == 0
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "failed" and db.status_of(conn, 2) == "done"
+    assert picks_in_db(conn, 1) == []  # picks are stored only with the report that shows them
+
+
+async def test_crash_after_picks_are_chosen_stores_them_only_with_the_report(tmp_path, web, monkeypatch):
+    def broken_render(*args, **kwargs):
+        raise OSError("disk full")
+
+    render = pipeline.report_stage.render
+    monkeypatch.setattr(pipeline.report_stage, "render", broken_render)
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 1
+    conn = open_db(tmp_path)
+    assert stage_done(conn) == "track" and picks_in_db(conn) == []  # no report showed them yet
+    conn.close()
+
+    monkeypatch.setattr(pipeline.report_stage, "render", render)
+    assert await run_once(tmp_path, FakeClaude(forbid=BEFORE_RESEARCH | {"ResearchReply", "CriticReply",
+                                                                         "ProseReply"}),
+                          FakeCJ(forbid=True), FakeML(forbid=True), now=NOW + timedelta(hours=5)) == 0
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
+
+
+async def test_store_whose_listing_set_the_price_counts_as_selling_it(tmp_path, web):
+    catalogs = {**CATALOGS, BRACE_STORE: [BRACE]}
+    web.shop.catalogs = web.track_shop.catalogs = catalogs
+    stores = {"us": [BRACE_STORE], "br": [BR_STORE]}
+    llm = FakeClaude(also_match={"Posture Corrector": [BRACE.title]})
+    assert await run_once(tmp_path, llm, FakeCJ(), FakeML(), now=NOW - timedelta(days=28), stores=stores) == 0
+
+    conn = open_db(tmp_path)
+    posture = picks_by_name(conn)[("Posture Corrector", "US")]
+    conn.close()
+    assert posture["economics"]["price"] == 42.0  # the matched listing set the price ...
+    assert posture["signals"]["store_count"] == 1  # ... so its store sells the product
+    assert "shopify" in posture["signals"]["providers"]
+
+    # Four weeks later the store still lists it: then and now are measured the same way.
+    llm = FakeClaude(also_match={"Posture Corrector": [BRACE.title]})
+    assert await run_once(tmp_path, llm, FakeCJ(), FakeML(), stores=stores) == 0
+    row = next(line for line in report_md(tmp_path).splitlines() if line.startswith("| Posture Corrector | US | 4 |"))
+    assert "| 1 → 1 |" in row
+
+
+def test_matched_listing_counts_its_store():
+    candidate = Candidate(id="c1", name="Posture Corrector", category="fitness", keywords=["posture corrector"],
+                          sources=[Evidence(url=BRACE.url, retrieved=TODAY, provider="shopify")])
+    other = BRACE.model_copy(update={"url": f"{BRACE_STORE}/products/other"})
+    assert track_mod.stores_selling(candidate, [[BRACE], [other]]) == 1
+    web_only = candidate.model_copy(update={"sources": [Evidence(url=BRACE.url, retrieved=TODAY, provider="web")]})
+    assert track_mod.stores_selling(web_only, [[BRACE]]) == 0
+
+
+async def test_brazil_lookups_use_portuguese_terms(tmp_path, web, monkeypatch):
+    monkeypatch.setattr(pipeline, "MATCH_BATCH", 2)
+    br_shop = "https://loja.example.com.br"
+    web.shop.catalogs = {**CATALOGS, br_shop: [
+        StoreItem(store=br_shop, title="Organizador de Cabos Magnético", price=59.9, created_at=OLD,
+                  url=f"{br_shop}/products/organizador"),
+    ]}
+    llm, ml = FakeClaude(), FakeML()
+    assert await run_once(tmp_path, llm, FakeCJ(), ml, stores={"us": [US_STORE], "br": [BR_STORE, br_shop]}) == 0
+
+    # Posture corrector, cable organizer and yoga mat need a Brazil price: two batches of two.
+    assert llm.calls.count("TermsReply") == 2
+    assert sorted(ml.search_calls) == ["corretor postural", "organizador de cabos", "tapete de yoga"]
+    conn = open_db(tmp_path)
+    picks = picks_by_name(conn)
+    assert picks[("Cable Organizer", "BR")]["signals"]["store_count"] == 1  # a Portuguese title
+    assert picks[("Cable Organizer", "US")]["signals"]["store_count"] == 1
+
+
+async def test_no_portuguese_terms_without_a_brazil_source(tmp_path, web):
+    llm = FakeClaude()
+    assert await run_once(tmp_path, llm, FakeCJ(), None, stores={"us": [US_STORE], "br": []}) == 0
+    assert "TermsReply" not in llm.calls  # nothing in Brazil to search
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "done"
+
+
+async def test_cj_results_for_another_product_mean_no_supplier(tmp_path, web):
+    cj = FakeCJ(decoy_only={"Posture Corrector"})  # CJ finds only a garden gnome for it
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 0
+
+    assert not any(vid == DECOY.cj_vid for vid, _ in cj.freight_calls)
+    md = report_md(tmp_path)
+    assert "no supplier: 4" in md  # the door stopper and the posture corrector, in both countries
+    assert DECOY.url not in md and "Garden Gnome" not in md
+    conn = open_db(tmp_path)
+    assert {name for name, _ in picks_by_name(conn)} == {"Cable Organizer"}
+
+
 async def test_source_error_mid_filter_is_recorded_and_run_continues(tmp_path, web):
     down = "https://down-store.example.com"
     web.shop.catalogs = {**CATALOGS, down: SourceError("Shopify: down-store.example.com/products.json: HTTP 503 "
                                                        "after 4 attempts", status=503, source="shopify")}
     cj = FakeCJ(search_error="yoga", freight_error=("V-cable-organizer", "US"))
-    ml = FakeML(fail_for={"Posture Corrector"})
+    ml = FakeML(fail_for={"corretor postural"})
     llm = FakeClaude()
     stores = {"us": [down, US_STORE], "br": [BR_STORE]}
     assert await run_once(tmp_path, llm, cj, ml, stores=stores) == 0
@@ -599,12 +790,28 @@ async def test_title_matching_is_batched(tmp_path, web, monkeypatch):
     assert len(picks_in_db(conn)) == 4
 
 
+async def test_signals_keeps_youtube_lookups_for_past_picks_due(tmp_path, web):
+    settings = Settings(seed_keywords={}, mercadolivre_categories={}, caps=Caps(youtube_products=4))
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=NOW - timedelta(days=28),
+                          settings=settings) == 0
+    web.yt.calls.clear()
+
+    # This week three products pass (the model check excludes none), and last month's two are due.
+    assert await run_once(tmp_path, FakeClaude(excluded=()), FakeCJ(), FakeML(), settings=settings) == 0
+    assert len(web.yt.calls) == 2  # 4 lookups in all, 2 kept for tracking
+    assert sorted(web.track_yt.calls) == ["Cable Organizer", "Posture Corrector"]
+    md = report_md(tmp_path)
+    assert "| Posture Corrector | US | 4 | 12 → 12 |" in md
+    assert "| Cable Organizer | BR | 4 | 8 → 8 |" in md
+
+
 async def test_resumed_run_keeps_youtube_budget_for_tracking(tmp_path, web, monkeypatch):
     settings = Settings(seed_keywords={}, mercadolivre_categories={}, caps=Caps(youtube_products=2))
     earlier = NOW - timedelta(days=28)
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=earlier, settings=settings) == 0
 
-    # This week's run spends both YouTube lookups in signals, then pauses during research.
+    # This week's run looks up one product in signals (the other half of the cap is kept for the
+    # two products due for tracking), then pauses during research.
     assert await run_once(tmp_path, FakeClaude(limits={"ResearchReply": 1}), FakeCJ(), FakeML(),
                           settings=settings) == 75
     track_yt = FakeYouTube()
@@ -612,23 +819,24 @@ async def test_resumed_run_keeps_youtube_budget_for_tracking(tmp_path, web, monk
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=NOW + timedelta(hours=5),
                           settings=settings) == 0
 
-    assert track_yt.calls == []  # the resumed process did not get a fresh YouTube budget
+    assert track_yt.calls == ["Posture Corrector"]  # the resumed process did not get a fresh budget
     conn = open_db(tmp_path)
     assert db.status_of(conn, 2) == "done" and stage_done(conn, 2) == "report"
     md = report_md(tmp_path)
-    assert "| Posture Corrector | US | 4 |" in md  # last month's picks are tracked before the report
-    assert "12 → unknown" in md
+    assert "| Posture Corrector | US | 4 | 12 → 12 |" in md  # last month's picks are tracked before the report
+    assert "| Cable Organizer | US | 4 | 8 → unknown |" in md
+    assert "2 past product(s) are due for a YouTube re-check" in md
 
 
-async def test_unexpected_error_fails_run_and_logs_redacted(tmp_path, web, monkeypatch, capsys):
+async def test_unexpected_error_exits_1_and_logs_redacted(tmp_path, web, monkeypatch, capsys):
     monkeypatch.setenv("CJ_API_KEY", "cj-secret-value-123")
     cj = FakeCJ(freight_boom=RuntimeError("boom with cj-secret-value-123"))
     assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 1
 
     conn = open_db(tmp_path)
-    assert db.status_of(conn, 1) == "failed"
+    assert db.status_of(conn, 1) == "paused"  # the next start resumes it (up to three crashes)
     errors = logged(conn)
-    assert "RuntimeError" in errors and "boom" in errors
+    assert "RuntimeError" in errors and "boom" in errors and "Traceback" in errors
     assert "cj-secret-value-123" not in errors
     out = capsys.readouterr().out
     assert "failed" in out and "cj-secret-value-123" not in out
@@ -782,6 +990,57 @@ def test_main_run_builds_real_context(tmp_path, monkeypatch):
     assert ctx.http.is_closed  # main_run closes the shared client
     assert seen["out_dir"] == tmp_path / "reports" and seen["stores_path"] == tmp_path / "stores.toml"
     assert (tmp_path / "data" / "pra.db").exists()
+
+
+def hold_lock(path):
+    """Lock the run lock file the way another `pra run` process would. Returns the open descriptor."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def let_go(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    os.close(fd)
+
+
+def test_second_process_leaves_a_running_run_alone(tmp_path, monkeypatch, capsys):
+    _undo_env(monkeypatch, *KEY_NAMES)
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\n")
+    real = {name: getattr(pipeline, name) for name in ("ClaudeLLM", "make_client")}
+    real_connect = db.connect
+    for name in real:
+        monkeypatch.setattr(pipeline, name, _forbid)
+    monkeypatch.setattr(pipeline, "run_pipeline", _forbid)
+    monkeypatch.setattr(pipeline.db, "connect", _forbid)
+
+    first = hold_lock(tmp_path / "data" / "pra.lock")  # a run in progress in another process
+    try:
+        assert pipeline.main_run() == 75
+    finally:
+        let_go(first)
+    assert "another pra run is in progress" in capsys.readouterr().err
+    assert not (tmp_path / "data" / "pra.db").exists()  # the run was not touched
+
+    # Once that process has exited, the next start runs, and frees the lock when it ends.
+    for name, value in real.items():
+        monkeypatch.setattr(pipeline, name, value)
+    monkeypatch.setattr(pipeline.db, "connect", real_connect)
+    _capture_run(monkeypatch)
+    assert pipeline.main_run() == 0
+    let_go(hold_lock(tmp_path / "data" / "pra.lock"))
 
 
 def test_main_run_without_optional_keys(tmp_path, monkeypatch):

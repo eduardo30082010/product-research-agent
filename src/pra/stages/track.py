@@ -66,19 +66,31 @@ def lists_product(candidate: Candidate, title: str) -> bool:
 
     The candidate name or any of its keywords must appear as whole words, case ignored, with
     simple English plurals of the last word ("posture correctors"); the same matching as
-    `filters.keyword_excluded`. Keywords carry the non-English terms, such as Portuguese
-    titles in Brazilian stores.
+    `filters.keyword_excluded`. Keywords carry the non-English terms: the pipeline's filter
+    stage adds Portuguese search terms to a Brazil item's keywords, so Portuguese titles in
+    Brazilian stores match.
     """
     return keyword_excluded(title, [candidate.name, *candidate.keywords]) is not None
 
 
+def store_listing(candidate: Candidate, items: Iterable[StoreItem]) -> StoreItem | None:
+    """The first listing in one store's catalog that is the product, or None.
+
+    A listing is the product when its URL is in the candidate's store evidence (provider
+    "shopify": a listing the title-match model called the same product, or a store lead that
+    normalize grouped into it) or when its title names the product (`lists_product`).
+    """
+    known = {e.url for e in candidate.sources if e.provider == STORES}
+    return next((i for i in items if i.url in known or lists_product(candidate, i.title)), None)
+
+
 def stores_selling(candidate: Candidate, catalogs: Iterable[Iterable[StoreItem]]) -> int:
-    """How many of the given store catalogs (one per store) list the product.
+    """How many of the given store catalogs (one per store) list the product (`store_listing`).
 
     A store counts once however many matching listings it has. Pass only catalogs that were
     read: a store that could not be read is unknown, not a store that does not sell it.
     """
-    return sum(1 for items in catalogs if any(lists_product(candidate, i.title) for i in items))
+    return sum(1 for items in catalogs if store_listing(candidate, items) is not None)
 
 
 # --- stage ---
