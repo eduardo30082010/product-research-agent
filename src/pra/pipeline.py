@@ -609,7 +609,7 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
     html = out_dir / ctx.today.isoformat() / "report.html"
     if not finished("report"):
         _flush_errors(ctx, "report")
-        summary = _summary(ctx, candidates, screened, researched)
+        summary = _summary(ctx, _Outputs(candidates, screened, scored, shortlist, researched, judged, picks))
         html, _ = report_stage.render(picks, summary, history, out_dir, ctx.today, ctx.settings)
         # Stored once a report shows them, so a run that never reports leaves no picks to track;
         # save_pick is an upsert, so a resumed run that repeats this stores each pick once.
@@ -1168,18 +1168,60 @@ def _picks(ctx: Ctx, researched: list[Researched], judged: list[Judged]) -> list
     return picks
 
 
-def _summary(ctx: Ctx, candidates: list[Candidate], screened: list[Screened], researched: list[Researched]) -> dict:
+@dataclass
+class _Outputs:
+    """Every stage's output that the run summary reads."""
+
+    candidates: list[Candidate]
+    screened: list[Screened]
+    scored: list[ShortlistItem]
+    shortlist: list[ShortlistItem]
+    researched: list[Researched]
+    judged: list[Judged]
+    picks: list[Pick]
+
+
+def _list_of(ctx: Ctx, it: ShortlistItem) -> str | None:
+    """The list an item qualifies for, the same rule the shortlist uses."""
+    return assign_list(it.signals, ctx.today, price_source=it.economics.price_source)
+
+
+def _summary(ctx: Ctx, out: _Outputs) -> dict:
+    """The run summary for the report: counts, the selection funnel, each researched product's
+    critic verdict, Claude usage and errors."""
     saved_fx = db.load_items(ctx.conn, ctx.run_id, FX, FxRate)
+    verdicts = {j.id: j.verdict for j in out.judged}
+    researched = []
+    for r in out.researched:
+        verdict = verdicts.get(db.item_id_of(r.item))
+        researched.append({
+            "name": r.item.candidate.name,
+            "country": r.item.country,
+            "list_name": _list_of(ctx, r.item),
+            "kept": None if verdict is None else verdict.keep,
+            "reason": None if verdict is None else verdict.reason,
+        })
     return {
-        "collected": len(candidates),
-        "filtered_out": dict(Counter(s.reason for s in screened if s.reason)),
-        "deep_dives": len(researched),
+        "collected": len(out.candidates),
+        "filtered_out": dict(Counter(s.reason for s in out.screened if s.reason)),
+        "deep_dives": len(out.researched),
         "searches": ctx.settings.caps.web_searches - ctx.searches_left,
         "errors": list(dict.fromkeys(message for source, message in db.errors_for(ctx.conn, ctx.run_id)
                                      if source != TRACE_SOURCE)),
         "fx": ctx.fx,
         "fx_date": saved_fx[-1].published if saved_fx else None,
         "usage": {model: dict(totals) for model, totals in _usage(ctx).items()},
+        "funnel": {  # candidate-country pairs from "passed_filters" on
+            "candidates": len(out.candidates),
+            "passed_filters": sum(1 for s in out.screened if s.reason is None),
+            "with_youtube": sum(1 for it in out.scored if it.signals.youtube_quarters is not None),
+            "qualified": sum(1 for it in out.scored if _list_of(ctx, it) is not None),
+            "shortlisted": len(out.shortlist),
+            "researched": len(out.researched),
+            "kept": sum(1 for row in researched if row["kept"]),
+            "picked": len(out.picks),
+        },
+        "researched": researched,
     }
 
 

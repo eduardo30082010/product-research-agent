@@ -455,6 +455,13 @@ async def test_full_run_writes_report(tmp_path, web, capsys):
     assert f"{US_STORE}/products/posture-corrector-pro" in md  # each price carries its source
     assert "https://produto.mercadolivre.com.br/MLB-corretor-postural" in md
     assert "MLB-capa" not in md and DECOY.url not in md  # unmatched listings and offers are not evidence
+    # The selection funnel and each researched product's verdict (review I5).
+    for line in ("- Candidates: 5", "- Passed the filters (product and country pairs): 4", "- With YouTube data: 4",
+                 "- Qualified for a list: 4", "- Shortlisted: 4", "- Researched: 4", "- Kept by the critic: 4",
+                 "- Picked: 4"):
+        assert line in md.splitlines(), line
+    assert "| Posture Corrector | US | Proven and rising | kept | Survives the case. |" in md
+    assert "| Cable Organizer | BR | Emerging (higher risk) | kept | Survives the case. |" in md
 
     # Batched model calls: one Portuguese-terms call and one title-match call (Haiku), one
     # exclusion check per candidate that passed the hard filter in a country, one research call
@@ -477,6 +484,21 @@ async def test_full_run_writes_report(tmp_path, web, capsys):
 
     out = capsys.readouterr().out
     assert str(folder / "report.html") in out
+
+
+async def test_critic_rejections_are_shown_with_their_reasons(tmp_path, web):
+    # Review I5: the lists the critic emptied say so, with the critic's reasons in the summary.
+    assert await run_once(tmp_path, FakeClaude(reject={"Cable Organizer"}), FakeCJ(), FakeML()) == 0
+    md = report_md(tmp_path)
+    assert "| Cable Organizer | US | Emerging (higher risk) | rejected | Too many look-alike listings. |" in md
+    assert "| Cable Organizer | BR | Emerging (higher risk) | rejected | Too many look-alike listings. |" in md
+    for country in ("## United States", "## Brazil"):
+        emerging = md.split(country, 1)[1].split("### Emerging", 1)[1].split("\n## ", 1)[0]
+        assert "1 researched for this list, all rejected by the critic (reasons below)." in emerging
+        assert "Missing evidence" not in emerging
+    assert "- Kept by the critic: 2" in md.splitlines() and "- Picked: 2" in md.splitlines()
+    conn = open_db(tmp_path)
+    assert {name for name, _ in picks_by_name(conn)} == {"Posture Corrector"}
 
 
 async def test_usage_limit_pauses_then_resumes(tmp_path, web, monkeypatch):

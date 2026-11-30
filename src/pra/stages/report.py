@@ -327,13 +327,28 @@ def _pick_view(p: Pick, today: date) -> dict:
     }
 
 
-def _list_note(n: int, list_key: str, country: str, limit: int) -> list[str]:
+def _list_note(n: int, list_key: str, country: str, limit: int, researched: int = 0, kept: int = 0) -> list[str]:
+    """The note on a list with fewer than `limit` picks: why it is short.
+
+    `researched` is how many products were researched for this list, `kept` how many of them the
+    critic kept. A list the critic emptied says so, without blaming missing evidence; the
+    missing-evidence lines appear only when fewer products than the list holds got that far.
+    """
     if n >= limit:
         return []
+    rejected = researched - kept
+    if researched and not kept and not n:
+        return [f"{researched} researched for this list, all rejected by the critic (reasons below)."]
     word = "product" if n == 1 else "products"
-    lines = [f"Only {n} {word} met the evidence bar this week.", MISSING_EVIDENCE[list_key]]
-    if list_key == "proven" and country == "US":
-        lines.append(US_PROVEN_NOTE)
+    if rejected > 0:
+        lines = [f"Only {n} {word} met the evidence bar and passed the critic this week: {researched} "
+                 f"researched for this list, {rejected} rejected by the critic (reasons below)."]
+    else:
+        lines = [f"Only {n} {word} met the evidence bar this week."]
+    if researched < limit:
+        lines.append(MISSING_EVIDENCE[list_key])
+        if list_key == "proven" and country == "US":
+            lines.append(US_PROVEN_NOTE)
     return lines
 
 
@@ -376,9 +391,39 @@ def _usage_lines(usage: Any) -> list[str]:
     return lines
 
 
+FUNNEL = [
+    ("candidates", "Candidates"),
+    ("passed_filters", "Passed the filters (product and country pairs)"),
+    ("with_youtube", "With YouTube data"),
+    ("qualified", "Qualified for a list"),
+    ("shortlisted", "Shortlisted"),
+    ("researched", "Researched"),
+    ("kept", "Kept by the critic"),
+    ("picked", "Picked"),
+]
+
+
+def _researched_rows(summary: dict) -> list[dict]:
+    """The researched products, each with its list and the critic's verdict and reason."""
+    rows = summary.get("researched")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _researched_view(rows: list[dict]) -> list[dict]:
+    lists = dict(LISTS)
+    return [{
+        "name": _text(row.get("name")),
+        "country": _text(row.get("country")),
+        "list": lists.get(row.get("list_name"), UNKNOWN),
+        "verdict": UNKNOWN if row.get("kept") is None else ("kept" if row["kept"] else "rejected"),
+        "reason": _text(row.get("reason")),
+    } for row in rows]
+
+
 def _summary_view(summary: dict) -> dict:
     filtered = summary.get("filtered_out") or {}
     rows = sorted(filtered.items(), key=lambda kv: (-kv[1], kv[0]))
+    funnel = summary.get("funnel")
     view = {
         "collected": _count(summary.get("collected")),
         "filtered_out": [(reason, _count(n)) for reason, n in rows],
@@ -386,6 +431,8 @@ def _summary_view(summary: dict) -> dict:
         "deep_dives": _count(summary.get("deep_dives")),
         "searches": _count(summary.get("searches")),
         "usage": _usage_lines(summary.get("usage")),
+        "funnel": [(label, _count(funnel.get(key))) for key, label in FUNNEL] if isinstance(funnel, dict) else [],
+        "researched": _researched_view(_researched_rows(summary)),
         "errors": [str(e) for e in (summary.get("errors") or [])],
         "fx": None,
     }
@@ -399,6 +446,7 @@ def build_view(
 ) -> dict:
     """Template data. The list cap comes from settings.caps.picks_per_list; there is no default."""
     picks_per_list = settings.caps.picks_per_list
+    researched = _researched_rows(summary)
     countries = []
     for code, name, currency in COUNTRIES:
         lists = []
@@ -407,10 +455,12 @@ def build_view(
                 (p for p in picks if p.country == code and p.list_name == key),
                 key=lambda p: (-p.score.total, p.candidate.name),
             )[:picks_per_list]
+            mine = [row for row in researched if row.get("country") == code and row.get("list_name") == key]
             lists.append({
                 "title": title,
                 "picks": [_pick_view(p, today) for p in chosen],
-                "note": _list_note(len(chosen), key, code, picks_per_list),
+                "note": _list_note(len(chosen), key, code, picks_per_list, researched=len(mine),
+                                   kept=sum(1 for row in mine if row.get("kept"))),
             })
         countries.append({"code": code, "name": name, "currency": currency, "lists": lists})
     return _redact_tree({

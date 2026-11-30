@@ -118,3 +118,23 @@ No past picks are due for a check this week.
 {% else %}
 - Errors: none
 {% endif %}
+{% if summary.funnel %}
+
+### Selection funnel
+
+{% for label, n in summary.funnel %}
+- {{ label }}: {{ n }}
+{% endfor %}
+{% endif %}
+
+### Researched products
+
+{% if summary.researched %}
+| Product | Country | List | Critic | Reason |
+|---|---|---|---|---|
+{% for r in summary.researched %}
+| {{ r.name|md }} | {{ r.country|md }} | {{ r.list|md }} | {{ r.verdict }} | {{ r.reason|md }} |
+{% endfor %}
+{% else %}
+No product was researched this week.
+{% endif %}

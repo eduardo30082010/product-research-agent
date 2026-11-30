@@ -304,6 +304,58 @@ def test_history_and_summary_sections(tmp_path):
         assert "mercadolivre: 403 trends unavailable" in text
 
 
+def researched_row(name, country="US", list_name="proven", kept=False, reason="Too many look-alike listings."):
+    return {"name": name, "country": country, "list_name": list_name, "kept": kept, "reason": reason}
+
+
+def test_list_emptied_by_the_critic_is_not_blamed_on_evidence(tmp_path):
+    # Review I5: a list the critic emptied must not say evidence was missing.
+    summary = dict(SUMMARY, researched=[researched_row("Item A"), researched_row("Item B", reason="Crowded.")])
+    html, md = read_both(render([], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert "2 researched for this list, all rejected by the critic (reasons below)." in us_proven
+    assert "Missing evidence" not in us_proven and "met the evidence bar" not in us_proven
+    us_emerging = section(md, "### Emerging", "## Brazil")
+    assert "Only 0 products met the evidence bar this week." in us_emerging and "Missing evidence" in us_emerging
+    assert "2 researched for this list, all rejected by the critic (reasons below)." in html
+
+
+def test_short_list_with_rejections_names_both_causes(tmp_path):
+    summary = dict(SUMMARY, researched=[researched_row("Posture Corrector", kept=True, reason="Survives."),
+                                        researched_row("Item B")])
+    _, md = read_both(render([pick()], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert ("Only 1 product met the evidence bar and passed the critic this week: 2 researched for this "
+            "list, 1 rejected by the critic (reasons below).") in us_proven
+    assert "Missing evidence" in us_proven  # 2 researched cannot fill a list of 5
+
+
+def test_researched_products_table_shows_each_verdict_and_reason(tmp_path):
+    rows = [
+        researched_row("Posture Corrector", kept=True, reason="Steady demand survives the case."),
+        researched_row("Cable Box", country="BR", list_name="emerging", reason="Copies a <patented> design."),
+    ]
+    html, md = read_both(render([], dict(SUMMARY, researched=rows), [], tmp_path, TODAY, S))
+    assert "| Posture Corrector | US | Proven and rising | kept | Steady demand survives the case. |" in md
+    assert "| Cable Box | BR | Emerging (higher risk) | rejected | Copies a \\<patented\\> design. |" in md
+    for text in (visible(html), md):
+        assert "Researched products" in text
+    assert "&lt;patented&gt;" in html and "<patented>" not in html
+    _, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
+    assert "No product was researched this week." in md
+
+
+def test_selection_funnel_in_the_summary(tmp_path):
+    funnel = {"candidates": 120, "passed_filters": 31, "with_youtube": 24, "qualified": 9, "shortlisted": 9,
+              "researched": 8, "kept": 5, "picked": 4}
+    html, md = read_both(render([], dict(SUMMARY, funnel=funnel), [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        for label, n in (("Candidates", "120"), ("Passed the filters (product and country pairs)", "31"),
+                         ("With YouTube data", "24"), ("Qualified for a list", "9"), ("Shortlisted", "9"),
+                         ("Researched", "8"), ("Kept by the critic", "5"), ("Picked", "4")):
+            assert re.search(re.escape(label) + r"[\s:|]+" + n + r"\b", text), label
+
+
 def test_claude_usage_per_model_in_the_summary(tmp_path):
     # Spec section 11: the run summary shows Claude usage (review M10).
     usage = {

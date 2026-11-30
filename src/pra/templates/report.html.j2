@@ -172,6 +172,27 @@ tr.strong th, tr.strong td { font-weight: 700; }
     <tr><th>USD/BRL rate (PTAX, Banco Central do Brasil)</th><td class="num">{{ summary.fx.rate }} (published {{ summary.fx.date }})</td></tr>
     {% endif %}
   </table>
+  {% if summary.funnel %}
+  <h5>Selection funnel</h5>
+  <table>
+    {% for label, n in summary.funnel %}
+    <tr><th>{{ label }}</th><td class="num">{{ n }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  <h5>Researched products</h5>
+  {% if summary.researched %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Product</th><th>Country</th><th>List</th><th>Critic</th><th>Reason</th></tr>
+    {% for r in summary.researched %}
+    <tr><td>{{ r.name }}</td><td>{{ r.country }}</td><td>{{ r.list }}</td><td>{{ r.verdict }}</td><td>{{ r.reason }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p>No product was researched this week.</p>
+  {% endif %}
   <h5>Errors</h5>
   {% if summary.errors %}
   <ul>
