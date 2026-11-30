@@ -81,7 +81,7 @@ Every number is computed by code from the linked sources and dated. Missing valu
 ## Past picks
 
 {% if history %}
-| Product | Country | Age (weeks) | YouTube videos, latest window (then → now) | Competitor stores (then → now) | Mercado Livre sold (then → now) | Supplier stock now |
+| Product | Country | Age (weeks) | YouTube, estimated videos per 90 days, latest (then → now) | Competitor stores (then → now) | Mercado Livre sold (then → now) | Supplier stock now |
 |---|---|---|---|---|---|---|
 {% for h in history %}
 | {{ h.name|md }} | {{ h.country }} | {{ h.age_weeks }} | {{ h.youtube }} | {{ h.stores }} | {{ h.ml_sold }} | {{ h.stock_now }} |
@@ -99,6 +99,14 @@ No past picks are due for a check this week.
 {% endfor %}
 - Deep dives: {{ summary.deep_dives }}
 - Web searches used: {{ summary.searches }}
+{% if summary.usage %}
+- Claude usage:
+{% for line in summary.usage %}
+  - {{ line|md }}
+{% endfor %}
+{% else %}
+- Claude usage: none recorded
+{% endif %}
 {% if summary.fx %}
 - USD/BRL rate (PTAX, Banco Central do Brasil): {{ summary.fx.rate }} (published {{ summary.fx.date }})
 {% endif %}
@@ -109,4 +117,24 @@ No past picks are due for a check this week.
 {% endfor %}
 {% else %}
 - Errors: none
+{% endif %}
+{% if summary.funnel %}
+
+### Selection funnel
+
+{% for label, n in summary.funnel %}
+- {{ label }}: {{ n }}
+{% endfor %}
+{% endif %}
+
+### Researched products
+
+{% if summary.researched %}
+| Product | Country | List | Critic | Reason |
+|---|---|---|---|---|
+{% for r in summary.researched %}
+| {{ r.name|md }} | {{ r.country|md }} | {{ r.list|md }} | {{ r.verdict }} | {{ r.reason|md }} |
+{% endfor %}
+{% else %}
+No product was researched this week.
 {% endif %}

@@ -72,6 +72,7 @@ def pick(
     why="",
     risks=None,
     fx=5.41,
+    history_weeks=None,
 ):
     e = econ(country, price, contribution)
     cand = Candidate(
@@ -93,7 +94,7 @@ def pick(
         freight=Freight(country=country, cost_usd=6.0, days_max=9, ships_from="CN"),
         economics=e,
         signals=Signals(youtube_quarters=[12, 8, 5, 3], store_count=3, ml_sold=ml_sold,
-                        first_seen=date(2025, 12, 1), providers={"cj", "youtube"}),
+                        first_seen=date(2025, 12, 1), providers={"cj", "youtube"}, history_weeks=history_weeks),
         research=Research(
             demand_summary="Steady review videos.",
             risk_flags=["ad policy: health claims"],
@@ -302,6 +303,105 @@ def test_history_and_summary_sections(tmp_path):
         assert "Old Pick" in text and "150" in text
         assert "missing data" in text and "12" in text
         assert "mercadolivre: 403 trends unavailable" in text
+
+
+def test_us_proven_note_promises_no_more_than_own_history_does(tmp_path):
+    # Review I4: own history adds a source and a demand point; it never fills a list by itself.
+    _, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert "until a few months of own history exist" not in us_proven
+    assert "at least 4 earlier completed weekly runs" in us_proven
+    assert "never puts a product in a list by itself" in us_proven
+
+
+@pytest.mark.parametrize(("weeks", "shown"), [
+    (6, "Seen in 6 earlier weekly runs"),
+    (1, "Seen in 1 earlier weekly run"),
+    (0, "Not seen in earlier weekly runs"),
+    (None, "unknown"),
+])
+def test_pick_shows_how_many_earlier_weekly_runs_saw_it(tmp_path, weeks, shown):
+    html, md = read_both(render([pick(history_weeks=weeks)], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert re.search(r"Own history\W+" + re.escape(shown) + r"\b", text), text
+
+
+def test_youtube_counts_are_labelled_as_estimates(tmp_path):
+    row = HistoryRow(pick_name="Old Pick", country="US", age_weeks=4, then=Signals(youtube_quarters=[6, 2, 1, 0]),
+                     now=Signals(youtube_quarters=[9, 6, 2, 1]), stock_now=300)
+    html, md = read_both(render([pick()], SUMMARY, [row], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert re.search(r"YouTube, estimated videos per 90 days, newest first\W+12, 8, 5, 3", text)
+        assert "YouTube, estimated videos per 90 days, latest (then → now)" in text
+        assert "YouTube videos per 90-day window" not in text
+
+
+def researched_row(name, country="US", list_name="proven", kept=False, reason="Too many look-alike listings."):
+    return {"name": name, "country": country, "list_name": list_name, "kept": kept, "reason": reason}
+
+
+def test_list_emptied_by_the_critic_is_not_blamed_on_evidence(tmp_path):
+    # Review I5: a list the critic emptied must not say evidence was missing.
+    summary = dict(SUMMARY, researched=[researched_row("Item A"), researched_row("Item B", reason="Crowded.")])
+    html, md = read_both(render([], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert "2 researched for this list, all rejected by the critic (reasons below)." in us_proven
+    assert "Missing evidence" not in us_proven and "met the evidence bar" not in us_proven
+    us_emerging = section(md, "### Emerging", "## Brazil")
+    assert "Only 0 products met the evidence bar this week." in us_emerging and "Missing evidence" in us_emerging
+    assert "2 researched for this list, all rejected by the critic (reasons below)." in html
+
+
+def test_short_list_with_rejections_names_both_causes(tmp_path):
+    summary = dict(SUMMARY, researched=[researched_row("Posture Corrector", kept=True, reason="Survives."),
+                                        researched_row("Item B")])
+    _, md = read_both(render([pick()], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert ("Only 1 product met the evidence bar and passed the critic this week: 2 researched for this "
+            "list, 1 rejected by the critic (reasons below).") in us_proven
+    assert "Missing evidence" in us_proven  # 2 researched cannot fill a list of 5
+
+
+def test_researched_products_table_shows_each_verdict_and_reason(tmp_path):
+    rows = [
+        researched_row("Posture Corrector", kept=True, reason="Steady demand survives the case."),
+        researched_row("Cable Box", country="BR", list_name="emerging", reason="Copies a <patented> design."),
+    ]
+    html, md = read_both(render([], dict(SUMMARY, researched=rows), [], tmp_path, TODAY, S))
+    assert "| Posture Corrector | US | Proven and rising | kept | Steady demand survives the case. |" in md
+    assert "| Cable Box | BR | Emerging (higher risk) | rejected | Copies a \\<patented\\> design. |" in md
+    for text in (visible(html), md):
+        assert "Researched products" in text
+    assert "&lt;patented&gt;" in html and "<patented>" not in html
+    _, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
+    assert "No product was researched this week." in md
+
+
+def test_selection_funnel_in_the_summary(tmp_path):
+    funnel = {"candidates": 120, "passed_filters": 31, "with_youtube": 24, "qualified": 9, "shortlisted": 9,
+              "researched": 8, "kept": 5, "picked": 4}
+    html, md = read_both(render([], dict(SUMMARY, funnel=funnel), [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        for label, n in (("Candidates", "120"), ("Passed the filters (product and country pairs)", "31"),
+                         ("With YouTube data", "24"), ("Qualified for a list", "9"), ("Shortlisted", "9"),
+                         ("Researched", "8"), ("Kept by the critic", "5"), ("Picked", "4")):
+            assert re.search(re.escape(label) + r"[\s:|]+" + n + r"\b", text), label
+
+
+def test_claude_usage_per_model_in_the_summary(tmp_path):
+    # Spec section 11: the run summary shows Claude usage (review M10).
+    usage = {
+        "claude-sonnet-5-5": {"calls": 12, "input_tokens": 4200, "output_tokens": 9876,
+                              "cache_read_input_tokens": 150000},
+        "claude-haiku-5-5": {"calls": 1, "input_tokens": 300, "output_tokens": 40, "cache_read_input_tokens": 0},
+    }
+    html, md = read_both(render([], dict(SUMMARY, usage=usage), [], tmp_path, TODAY, S))
+    for text in (html, md):
+        assert "Claude usage" in text
+        assert "claude-sonnet-5-5: 12 calls, 154,200 tokens in (150,000 read from cache), 9,876 tokens out" in text
+        assert "claude-haiku-5-5: 1 call, 300 tokens in (0 read from cache), 40 tokens out" in text
+    html, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
+    assert "Claude usage: none recorded" in md and "none recorded" in html
 
 
 def test_prose_and_risks_rendered(tmp_path):

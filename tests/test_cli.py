@@ -130,6 +130,28 @@ def test_check_keys_warns_about_anthropic_api_key(paths, capsys, monkeypatch, wh
     assert all(ANTHROPIC_VALUE not in line for line in lines)
 
 
+@pytest.mark.parametrize(("name", "value"), [
+    ("ANTHROPIC_AUTH_TOKEN", "authTokenValue0009"),
+    ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/baseUrlValue0010"),
+    ("CLAUDE_CODE_USE_VERTEX", "1"),
+])
+@pytest.mark.parametrize("where", ["env file", "environment"])
+def test_check_keys_warning_names_the_billing_variable_found(paths, capsys, monkeypatch, name, value, where):
+    values = dict(VALUES)
+    if where == "env file":
+        values[name] = value
+    else:
+        monkeypatch.setenv(name, value)
+    write_env(paths[0], values)
+    code, lines = check(paths, capsys)
+    assert code == 0  # a warning, not a failure
+    [warning] = [line for line in lines if line.startswith("WARNING")]
+    assert name in warning and "ANTHROPIC_API_KEY" not in warning
+    assert "'pra run' refuses to start" in warning
+    if len(value) > 1:
+        assert all(value not in line for line in lines)
+
+
 def test_check_keys_sees_the_mercado_livre_sign_in_file(paths, capsys):
     write_env(paths[0], VALUES)
     paths[2].parent.mkdir(parents=True)

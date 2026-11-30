@@ -3,16 +3,21 @@
 Runs the Product Research Agent now, by hand.
 
 .DESCRIPTION
-Use it when you want a report now, or to start a run again that failed or that is still
-paused after the weekly task's retries. After a missed Sunday it is not needed: the weekly
-task that scripts\register_task.ps1 registers starts the run by itself soon after you sign in.
+Use it when you want a report now, to go on with a run after you fixed a setup or sign-in
+problem (exit code 78), to start a new run after one was closed (exit code 1), or to start a
+run that is still paused after the weekly task's retries. After a missed Sunday it is not
+needed: the weekly task that scripts\register_task.ps1 registers starts the run by itself
+soon after you sign in.
 
 It runs the same command as the weekly task ("uv run pra run" in the project folder) and
 appends to the same log, data\logs\run-<yyyyMMdd>.log. The window stays open until the run
 ends, which can take a long time.
 
-The script ends with the run's exit code: 0 done, 75 paused at the Claude plan usage limit
-(the run resumes from its last finished stage at the next start), 1 failed (read the log).
+The script ends with the run's exit code: 0 done; 75 stopped before the end with its
+progress saved (the Claude plan usage limit, or an error), and the next start resumes it
+from its last finished stage; 78 a setup or sign-in problem that retrying cannot fix (read
+the log, fix it, then run this script again to go on with the run); 1 the run stopped with
+an error 3 times, so it is closed (read the log; the next start begins a new run).
 
 Before it starts the run, it removes this week's notes (data\logs\week-<yyyyMMdd>.done,
 .failed and .starts, named after the week's Sunday). The weekly task then treats the run as
@@ -135,7 +140,7 @@ $dates = '$t ^= [DateTime]::Today^; $n ^= -[int]$t.DayOfWeek^; $ts ^= New-TimeSp
 $locked = @(
     'set "PRA_LOCKED=1"',
     ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: this week has a finished run.>> "{1}" & exit 0))' -f $done, $log),
-    ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: this week has a failed run. Read the log of that day, then start scripts\run_now.ps1.>> "{1}" & exit 1))' -f $failed, $log),
+    ('(if exist "{0}" (set "PRA_FAILED=1" & set /p PRA_FAILED=<"{0}" & (if not "!PRA_FAILED!"=="78" set "PRA_FAILED=1") & echo [!DATE! !TIME!] Skipped: this week has a run that stopped with exit code !PRA_FAILED!. Retrying cannot fix it. Read the log of that day, fix the cause, then start scripts\run_now.ps1.>> "{1}" & exit !PRA_FAILED!))' -f $failed, $log),
     'set "PRA_STARTS=0"',
     ('(if exist "{0}" set /p PRA_STARTS=<"{0}")' -f $starts),
     ('(if !PRA_STARTS! geq 5 (echo [!DATE! !TIME!] Skipped: the run was started 5 times this week. Start scripts\run_now.ps1 after the plan usage limit resets.>> "{0}" & exit 75))' -f $log),
@@ -146,7 +151,8 @@ $locked = @(
     'set "PRA_RC=!ERRORLEVEL!"',
     ('echo [!DATE! !TIME!] Run ended with exit code !PRA_RC!.>> "{0}"' -f $log),
     ('(if !PRA_RC! equ 0 (echo done> "{0}"))' -f $done),
-    ('(if !PRA_RC! neq 0 if !PRA_RC! neq 75 (echo failed> "{0}"))' -f $failed)
+    ('(if !PRA_RC! equ 78 ((>"{0}" echo 78) & echo [!DATE! !TIME!] Stopped: a setup or sign-in problem, such as a missing key or an expired Claude sign-in. Retrying cannot fix it, so later starts this week do nothing. Read the lines above, fix the cause, then start scripts\run_now.ps1 to go on with the run.>> "{1}"))' -f $failed, $log),
+    ('(if !PRA_RC! neq 0 if !PRA_RC! neq 75 if !PRA_RC! neq 78 ((>"{0}" echo 1) & echo [!DATE! !TIME!] Failed: the run stopped with an error 3 times and is closed, or the program could not run. Later starts this week do nothing. Read the lines above, fix the cause, then start scripts\run_now.ps1 for a new run.>> "{1}"))' -f $failed, $log)
 )
 $parts = @(
     'set "PYTHONIOENCODING=utf-8"',
@@ -203,7 +209,7 @@ if (Test-Path -LiteralPath $weekDone) {
     Write-Host "This week's run finished on $($finished.ToString('yyyy-MM-dd')). This starts a new run."
 }
 if (Test-Path -LiteralPath $weekFailed) {
-    Write-Host "This week's run failed earlier. This starts it again; the run begins from the start."
+    Write-Host "This week's run stopped earlier with a problem that needed you. This starts it again: after a setup or sign-in problem (exit code 78) the run goes on from where it stopped; after a closed run (exit code 1) a new run begins."
 }
 # A start by hand begins the week's notes again: no finished or failed run, and a new count
 # of 5 starts, so the weekly task can retry this run if it pauses.
@@ -235,15 +241,22 @@ if ($code -eq 0) {
         Select-Object -First 1
     if ($report) { Write-Host "Report: $($report.FullName)" }
 } elseif ($code -eq 75) {
-    Write-Host 'Paused (exit code 75): the Claude plan usage limit was reached. The progress is saved.' -ForegroundColor Yellow
-    Write-Host 'The weekly task tries again 5 hours later, until Tuesday night, or run this script again after the limit resets.'
+    Write-Host 'Paused (exit code 75): the run stopped before the end, at the Claude plan usage limit or after an error, and its progress is saved. The log says which.' -ForegroundColor Yellow
+    Write-Host 'The weekly task tries again 5 hours later, until Tuesday night, or run this script again (after the limit resets, if that was the cause).'
     Write-Host 'The run goes on from where it stopped, for up to 3 days after it first started.'
-} else {
-    Write-Host "The run failed (exit code $code). The end of the log:" -ForegroundColor Red
+} elseif ($code -eq 78) {
+    Write-Host 'Stopped (exit code 78): a setup or sign-in problem, such as a missing key or an expired Claude sign-in. Retrying cannot fix it. The end of the log:' -ForegroundColor Red
     if (Test-Path -LiteralPath $todayLog) {
         foreach ($line in @(Get-Content -LiteralPath $todayLog -Tail 20 -Encoding UTF8)) { Write-Host $line }
     }
-    Write-Host 'The weekly task does not start a failed run again. Fix the cause, then run this script again.'
+    Write-Host 'The weekly task does not try again this week. Fix the cause, then run this script again: the run goes on from where it stopped.'
+    Write-Host 'See Troubleshooting in README.md.'
+} else {
+    Write-Host "The run failed (exit code $code): it stopped with an error 3 times, so it is closed, or the program could not run. The end of the log:" -ForegroundColor Red
+    if (Test-Path -LiteralPath $todayLog) {
+        foreach ($line in @(Get-Content -LiteralPath $todayLog -Tail 20 -Encoding UTF8)) { Write-Host $line }
+    }
+    Write-Host 'The weekly task does not try again this week. Fix the cause, then run this script again: it starts a new run.'
     Write-Host 'See Troubleshooting in README.md.'
 }
 Wait-ForEnter

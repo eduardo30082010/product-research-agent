@@ -143,7 +143,7 @@ tr.strong th, tr.strong td { font-weight: 700; }
   {% if history %}
   <div class="table-wrap">
   <table>
-    <tr><th>Product</th><th>Country</th><th class="num">Age (weeks)</th><th class="num">YouTube videos, latest window (then → now)</th><th class="num">Competitor stores (then → now)</th><th class="num">Mercado Livre sold (then → now)</th><th class="num">Supplier stock now</th></tr>
+    <tr><th>Product</th><th>Country</th><th class="num">Age (weeks)</th><th class="num">YouTube, estimated videos per 90 days, latest (then → now)</th><th class="num">Competitor stores (then → now)</th><th class="num">Mercado Livre sold (then → now)</th><th class="num">Supplier stock now</th></tr>
     {% for h in history %}
     <tr><td>{{ h.name }}</td><td>{{ h.country }}</td><td class="num">{{ h.age_weeks }}</td><td class="num">{{ h.youtube }}</td><td class="num">{{ h.stores }}</td><td class="num">{{ h.ml_sold }}</td><td class="num">{{ h.stock_now }}</td></tr>
     {% endfor %}
@@ -164,10 +164,35 @@ tr.strong th, tr.strong td { font-weight: 700; }
     {% endfor %}
     <tr><th>Deep dives</th><td class="num">{{ summary.deep_dives }}</td></tr>
     <tr><th>Web searches used</th><td class="num">{{ summary.searches }}</td></tr>
+    <tr><th>Claude usage</th><td class="num">{% if not summary.usage %}none recorded{% endif %}</td></tr>
+    {% for line in summary.usage %}
+    <tr><td class="sub" colspan="2">· {{ line }}</td></tr>
+    {% endfor %}
     {% if summary.fx %}
     <tr><th>USD/BRL rate (PTAX, Banco Central do Brasil)</th><td class="num">{{ summary.fx.rate }} (published {{ summary.fx.date }})</td></tr>
     {% endif %}
   </table>
+  {% if summary.funnel %}
+  <h5>Selection funnel</h5>
+  <table>
+    {% for label, n in summary.funnel %}
+    <tr><th>{{ label }}</th><td class="num">{{ n }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  <h5>Researched products</h5>
+  {% if summary.researched %}
+  <div class="table-wrap">
+  <table>
+    <tr><th>Product</th><th>Country</th><th>List</th><th>Critic</th><th>Reason</th></tr>
+    {% for r in summary.researched %}
+    <tr><td>{{ r.name }}</td><td>{{ r.country }}</td><td>{{ r.list }}</td><td>{{ r.verdict }}</td><td>{{ r.reason }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p>No product was researched this week.</p>
+  {% endif %}
   <h5>Errors</h5>
   {% if summary.errors %}
   <ul>
