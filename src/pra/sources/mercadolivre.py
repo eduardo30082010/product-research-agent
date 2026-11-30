@@ -5,7 +5,8 @@ Endpoints (https://developers.mercadolivre.com.br/pt_br/), all under BASE and se
 - POST oauth/token, form fields grant_type=refresh_token, client_id, client_secret, refresh_token.
   Access tokens live 6 hours (expires_in 21600). A refresh token works once: every refresh returns
   a new one and the old one stops working. So the newest tokens are saved to a local JSON file
-  and that file's refresh token is preferred over the .env value on later runs.
+  and that file's refresh token is preferred over the .env value on later runs. `pra ml-auth`
+  (pra/ml_auth.py) writes the first one to the same file, with token_record and save_token_file.
 - GET trends/MLB/{category_id}: a list of {keyword, url}, the 50 top searches of the week.
 - GET sites/MLB/search?q=&limit=: {results: [{title, price, currency_id, sold_quantity, permalink}]}.
   Community reports say this returns 403 even with a token; see docs/spike-notes.md.
@@ -185,12 +186,7 @@ class MLClient:
             if not isinstance(access, str) or not access:
                 self._auth_error = "Mercado Livre token refresh: reply had no access_token"
                 raise http.SourceError(self._auth_error, source=SOURCE)
-            lifetime = _seconds(data.get("expires_in"))
-            new = {
-                "access_token": access,
-                "refresh_token": data.get("refresh_token") or refresh_token,
-                "expires_at": (self.now() + timedelta(seconds=lifetime)).isoformat(),
-            }
+            new = token_record(access, data.get("refresh_token") or refresh_token, data.get("expires_in"), self.now())
             self._token = new
             self._remember(new)
             self._save_token(new)
@@ -213,16 +209,9 @@ class MLClient:
 
     def _save_token(self, tok: dict) -> None:
         """Write the token file atomically: losing the new refresh token would lock the next run out."""
-        tmp = self.token_path.with_name(self.token_path.name + ".tmp")
         try:
-            self.token_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(tok, indent=2), encoding="utf-8")
-            os.replace(tmp, self.token_path)
+            save_token_file(self.token_path, tok)
         except OSError as e:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
             self._note(f"Mercado Livre: could not save the new refresh token to {self.token_path} "
                        f"({type(e).__name__}); the next run may need a new ML_REFRESH_TOKEN")
 
@@ -239,6 +228,34 @@ class MLClient:
         for secret in sorted((s for s in secrets if s and len(s) >= 4), key=len, reverse=True):
             text = text.replace(secret, REDACTED)
         return redact(text)
+
+
+# --- token file (shared with pra/ml_auth.py) ---
+
+
+def token_record(access_token: str, refresh_token: str, expires_in: Any, now: datetime) -> dict:
+    """The token file record MLClient reads: the access token, when it expires and the newest refresh token."""
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at": (now + timedelta(seconds=_seconds(expires_in))).isoformat(),
+    }
+
+
+def save_token_file(path: Path, tok: dict) -> None:
+    """Write the token file atomically (tmp file, then os.replace). On OSError the tmp file is removed
+    and the error raised again."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(tok, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 # --- helpers ---
