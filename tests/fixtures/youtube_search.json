@@ -1,0 +1,78 @@
+{
+  "kind": "youtube#searchListResponse",
+  "etag": "fixture-etag-search-0001",
+  "nextPageToken": "CAMQAA",
+  "regionCode": "US",
+  "pageInfo": {
+    "totalResults": 1000000,
+    "resultsPerPage": 3
+  },
+  "items": [
+    {
+      "kind": "youtube#searchResult",
+      "etag": "fixture-etag-item-0001",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "fixtureVid01"
+      },
+      "snippet": {
+        "publishedAt": "2026-11-20T15:04:11Z",
+        "channelId": "UCfixtureChannel000000001",
+        "title": "Posture Corrector Review - Does It Actually Work?",
+        "description": "I wore this posture corrector for 30 days. Here is what happened.",
+        "thumbnails": {
+          "default": {"url": "https://i.ytimg.com/vi/fixtureVid01/default.jpg", "width": 120, "height": 90},
+          "medium": {"url": "https://i.ytimg.com/vi/fixtureVid01/mqdefault.jpg", "width": 320, "height": 180},
+          "high": {"url": "https://i.ytimg.com/vi/fixtureVid01/hqdefault.jpg", "width": 480, "height": 360}
+        },
+        "channelTitle": "Fixture Fitness",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-11-20T15:04:11Z"
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "etag": "fixture-etag-item-0002",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "fixtureVid02"
+      },
+      "snippet": {
+        "publishedAt": "2026-10-02T09:30:00Z",
+        "channelId": "UCfixtureChannel000000002",
+        "title": "Unboxing a posture corrector from a dropshipping store",
+        "description": "Unboxing and first impressions.",
+        "thumbnails": {
+          "default": {"url": "https://i.ytimg.com/vi/fixtureVid02/default.jpg", "width": 120, "height": 90},
+          "medium": {"url": "https://i.ytimg.com/vi/fixtureVid02/mqdefault.jpg", "width": 320, "height": 180},
+          "high": {"url": "https://i.ytimg.com/vi/fixtureVid02/hqdefault.jpg", "width": 480, "height": 360}
+        },
+        "channelTitle": "Fixture Unboxings",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-10-02T09:30:00Z"
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "etag": "fixture-etag-item-0003",
+      "id": {
+        "kind": "youtube#video",
+        "videoId": "fixtureVid03"
+      },
+      "snippet": {
+        "publishedAt": "2026-09-14T18:00:05Z",
+        "channelId": "UCfixtureChannel000000003",
+        "title": "Best posture correctors of 2026",
+        "description": "Five posture correctors compared.",
+        "thumbnails": {
+          "default": {"url": "https://i.ytimg.com/vi/fixtureVid03/default.jpg", "width": 120, "height": 90},
+          "medium": {"url": "https://i.ytimg.com/vi/fixtureVid03/mqdefault.jpg", "width": 320, "height": 180},
+          "high": {"url": "https://i.ytimg.com/vi/fixtureVid03/hqdefault.jpg", "width": 480, "height": 360}
+        },
+        "channelTitle": "Fixture Reviews",
+        "liveBroadcastContent": "none",
+        "publishTime": "2026-09-14T18:00:05Z"
+      }
+    }
+  ]
+}
