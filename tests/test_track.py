@@ -24,6 +24,7 @@ from pra.models import (
 )
 from pra.stages import Ctx
 from pra.stages import track as track_mod
+from pra.stages.report import build_view
 from pra.stages.track import track
 
 TODAY = date(2026, 11, 29)
@@ -178,7 +179,7 @@ async def test_pick_saved_27_days_ago_is_tracked_at_4_weeks(conn, youtube, shopi
     assert row.now.providers == {"youtube", "shopify"}
     assert row.now.ml_sold is None and row.now.first_seen is None  # not re-collected
     assert row.stock_now == 1000
-    assert youtube.calls == [(HTTP, YT_KEY, "posture corrector back brace", TODAY)]
+    assert youtube.calls == [(HTTP, YT_KEY, "Posture Corrector", TODAY)]
     assert cj.calls == ["V1"]
     assert ctx.youtube_left == 23
     assert db.load_snapshot(conn, pick_id, 4) == row.now
@@ -262,7 +263,7 @@ async def test_no_stores_reachable_leaves_shopify_out_of_providers(conn, youtube
 
     rows = await track(make_ctx(conn, stores={"us": ["https://down.example"], "br": []}))
 
-    assert rows[0].now.store_count == 0
+    assert rows[0].now.store_count is None  # not looked up, so never shown as 0 stores
     assert rows[0].now.providers == {"youtube"}
 
 
@@ -350,3 +351,117 @@ async def test_existing_snapshot_is_reused_without_lookups(conn, youtube, shopif
     assert rows[0].stock_now is None  # snapshots hold signals only
     assert youtube.calls == [] and shopify.calls == [] and cj.calls == []
     assert ctx.youtube_left == 24
+
+
+# --- review findings: repeated lookups, BR titles, unknown store count, shared helpers ---
+
+async def test_same_product_tracked_twice_is_looked_up_once(conn, youtube, shopify):
+    save_aged(conn, 28, country="US")
+    save_aged(conn, 28, country="BR")  # same candidate, picked for both countries
+    save_aged(conn, 56, name="Foam Roller", vid="V9")
+    cj = FakeCJ(stock={"CN": 900, "US": 100})
+    ctx = make_ctx(conn, cj=cj, youtube_left=2)
+
+    rows = await track(ctx)
+
+    assert [(r.pick_name, r.country) for r in rows] == [
+        ("Posture Corrector", "US"), ("Posture Corrector", "BR"), ("Foam Roller", "US"),
+    ]
+    assert [c[2] for c in youtube.calls] == ["Posture Corrector", "Foam Roller"]
+    assert all(r.now.youtube_quarters == [12, 8, 5, 3] for r in rows)
+    assert ctx.youtube_left == 0  # one slot per distinct query
+    assert cj.calls == ["V1", "V9"]
+    assert [r.stock_now for r in rows] == [1000, 1000, 1000]
+
+
+async def test_failed_lookup_is_not_repeated_for_the_same_query_or_variant(conn, youtube, shopify):
+    save_aged(conn, 28, country="US")
+    save_aged(conn, 28, country="BR")
+    youtube.fail = True
+    cj = FakeCJ(fail=True)
+    ctx = make_ctx(conn, cj=cj)
+
+    rows = await track(ctx)
+
+    assert [r.now.youtube_quarters for r in rows] == [None, None]
+    assert [r.stock_now for r in rows] == [None, None]
+    assert len(youtube.calls) == 1 and cj.calls == ["V1"]
+    assert ctx.youtube_left == 23
+    assert len(ctx.errors) == 2  # one YouTube and one CJ note, not one per pick
+
+
+async def test_br_pick_matches_portuguese_store_titles_by_keyword(conn, youtube, shopify):
+    save_aged(conn, 28, country="BR", keywords=["posture corrector", "corretor postural"])
+    shopify.catalogs = {
+        "https://br1.example": [item("br1", "Corretor Postural Ajustável", 89.9)],
+        "https://br2.example": [item("br2", "Corretores posturais")],  # Portuguese plural: no match
+        "https://br3.example": [item("br3", "Tapete de yoga")],
+    }
+    stores = {"us": [], "br": ["https://br1.example", "https://br2.example", "https://br3.example"]}
+
+    rows = await track(make_ctx(conn, stores=stores))
+
+    assert rows[0].now.store_count == 1
+    assert "shopify" in rows[0].now.providers
+
+
+async def test_store_match_uses_whole_words_from_name_and_keywords(conn, youtube, shopify):
+    save_aged(conn, 28, keywords=["back brace"])
+    shopify.catalogs = {
+        "https://a.example": [item("a", "Posture Correctors for men")],  # name, English plural
+        "https://b.example": [item("b", "Lumbar back brace")],  # keyword only
+        "https://c.example": [item("c", "Back bracelet charm")],  # 'brace' inside a word
+        "https://d.example": [item("d", "Postured corrector-free chair")],
+    }
+    stores = {"us": list(shopify.catalogs), "br": []}
+
+    rows = await track(make_ctx(conn, stores=stores))
+
+    assert rows[0].now.store_count == 2
+
+
+async def test_no_store_configured_gives_unknown_store_count(conn, youtube, shopify):
+    save_aged(conn, 28)
+
+    rows = await track(make_ctx(conn, stores={"us": [], "br": []}))
+
+    assert rows[0].now.store_count is None
+    assert "shopify" not in rows[0].now.providers
+
+
+async def test_report_shows_unread_store_count_as_unknown(conn, youtube, shopify):
+    save_aged(conn, 28)
+
+    rows = await track(make_ctx(conn, stores={"us": [], "br": []}))
+    history = build_view([], {}, rows, TODAY, Settings())["history"]
+
+    assert history[0]["stores"] == "2 → unknown"
+
+
+def test_youtube_query_is_the_candidate_name():
+    pick = make_pick(name="  Posture   Corrector ", keywords=["back brace", "shoulder support"])
+    assert track_mod.youtube_query(pick.candidate) == "Posture Corrector"
+    blank = make_pick(name="Posture Corrector", keywords=["", " back  brace "]).candidate
+    blank = blank.model_copy(update={"name": "  "})
+    assert track_mod.youtube_query(blank) == "back brace"
+
+
+def test_stores_selling_counts_stores_not_listings():
+    candidate = make_pick(keywords=["corretor postural"]).candidate
+    catalogs = [
+        [item("a", "Posture corrector"), item("a", "Posture Corrector XL")],
+        [item("b", "Corretor postural"), item("b", "Desk lamp")],
+        [item("c", "Desk lamp")],
+        [],
+    ]
+    assert track_mod.stores_selling(candidate, catalogs) == 2
+    assert track_mod.stores_selling(candidate, []) == 0
+
+
+async def test_track_uses_the_shared_query(conn, youtube, shopify):
+    keywords = ["back brace", "shoulder support"]
+    save_aged(conn, 28, keywords=keywords)
+
+    await track(make_ctx(conn))
+
+    assert youtube.calls[0][2] == track_mod.youtube_query(make_pick(keywords=keywords).candidate)

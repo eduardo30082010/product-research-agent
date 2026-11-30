@@ -72,7 +72,7 @@ class Signals(BaseModel):
     """Demand and competition signals. None means not looked up or unavailable."""
 
     youtube_quarters: list[int] | None = None  # 4 counts, newest first: 0-90, 90-180, 180-270, 270-365 days
-    store_count: int = 0
+    store_count: int | None = 0  # None = no competitor store catalog could be read
     ml_sold: int | None = None
     first_seen: date | None = None
     providers: set[str] = set()

@@ -101,6 +101,8 @@ def economics_score(econ: Economics) -> float:
 
 
 def competition_score(signals: Signals) -> float:
+    if signals.store_count is None:  # no store catalog read: unknown is not evidence
+        return 0.0
     return _clamp(10 - signals.store_count)
 
 
