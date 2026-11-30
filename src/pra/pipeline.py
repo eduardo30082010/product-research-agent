@@ -36,15 +36,21 @@ verdict as they return, and research saves each deep dive. The web searches and 
 left are saved after every stage, and every error goes to the errors table at once, so a resumed
 process neither gets a fresh budget nor drops the first process's errors from the summary.
 
-A crash (any error other than the usage limit) leaves the run open for the next start to resume,
-like a pause, up to MAX_FAILURES crashes; then the run is closed as failed and the next start
-begins a new run, so a bug that fails the same way every time cannot loop. `pra run` holds an
-operating-system lock on data/pra.lock while it runs, so a second process started meanwhile (a
-manual run during the scheduled one) exits without touching the run.
+A crash (any error other than the usage limit or a configuration problem) leaves the run open for
+the next start to resume, like a pause, up to MAX_FAILURES crashes; then the run is closed as
+failed and the next start begins a new run, so a bug that fails the same way every time cannot
+loop. A configuration problem (config.ConfigError, such as llm.PlanAuthError when the Claude
+sign-in is missing or expired) also leaves the run open, without counting as a crash: retrying
+cannot fix it, but once the owner has fixed it the next start goes on from the last finished
+stage. `pra run` holds an operating-system lock on data/pra.lock while it runs, so a second
+process started meanwhile (a manual run during the scheduled one) exits without touching the run.
 
-Exit codes: 0 done, 75 paused on the Claude plan usage limit (Task Scheduler retries later) or
-another `pra run` in progress, 1 failed. Every money figure is computed by code; the models only
-match titles, give search terms, check exclusions, research, criticise and write prose.
+Exit codes: 0 done; 75 paused on the Claude plan usage limit, crashed but resumable (fewer than
+MAX_FAILURES crashes), or another `pra run` in progress, so Task Scheduler starts it again later
+and the run resumes from its checkpoints; 78 a configuration or sign-in problem that retrying
+cannot fix (scripts/*.ps1 stop retrying until the owner has fixed it); 1 the run was closed as
+failed after MAX_FAILURES crashes. Every money figure is computed by code; the models only match
+titles, give search terms, check exclusions, research, criticise and write prose.
 """
 
 from __future__ import annotations
@@ -109,8 +115,11 @@ from pra.stages.research import Researched, data_json
 from pra.stages.track import lists_product, store_listing, stores_selling, youtube_query
 
 STAGES = ("collect", "normalize", "filter", "signals", "shortlist", "research", "critic", "track", "report")
-EXIT_DONE, EXIT_PAUSED, EXIT_FAILED = 0, 75, 1
+EXIT_DONE = 0
+EXIT_PAUSED = 75  # usage limit or a resumable crash: Task Scheduler starts the run again and it resumes
 EXIT_BUSY = 75  # another `pra run` holds the lock: nothing was done or touched; try again later
+EXIT_CONFIG = 78  # a configuration or sign-in problem: retrying cannot help until the owner fixes it
+EXIT_FAILED = 1  # the run was closed as failed after MAX_FAILURES crashes
 COUNTRIES: tuple[Country, ...] = ("US", "BR")
 
 ENV_PATH = ROOT / ".env"
@@ -148,7 +157,11 @@ PRICE_FREE = frozenset({"missing data", "weight", "stock", "delivery days"})
 YOUTUBE_STOP_STATUSES = (400, 403)  # key not valid or daily quota used up: later lookups fail too
 
 ML_NOTE = "Mercado Livre not configured: Brazil trend and price signals skipped"
-YT_NOTE = "YouTube key missing: no product can qualify for a list (YouTube is the durability signal)"
+YT_MISSING = (
+    "YOUTUBE_API_KEY is not set. Add your YouTube Data API key to {env}: YouTube history is the "
+    "durability signal, so without it no product can qualify for a list, and a run would spend Claude "
+    "plan usage on a report that is empty by construction."
+)
 YOUTUBE_RESULTS_URL = "https://www.youtube.com/results?search_query="
 
 _WORD = re.compile(r"[^\W_]+")
@@ -222,6 +235,9 @@ class Budget(BaseModel):
     id: str = "budget"
     searches_left: int
     youtube_left: int
+    # Claude calls and tokens per model so far (ClaudeLLM.usage), so a resumed process's run
+    # summary includes the calls of the processes before it.
+    usage: dict[str, dict[str, int]] = {}
 
 
 class FxRate(BaseModel):
@@ -299,6 +315,36 @@ class _State:
     stage: str = "start"
 
 
+class _ConfigStop(BaseException):
+    """Carries a ConfigError from a Claude call out of every stage to _run.
+
+    A configuration problem (llm.PlanAuthError when the sign-in is missing or expired, or a
+    billing variable) fails every later call the same way, so it must end the run. stages.research
+    turns any Exception from one item's call into that item's "research failed" record and goes
+    on; this BaseException passes through such handlers, so no item is stored as failed for it.
+    """
+
+    def __init__(self, error: ConfigError):
+        super().__init__(error)
+        self.error = error
+
+
+class _StopOnConfigError:
+    """The run's LLM, unchanged except that a ConfigError leaves the stages as _ConfigStop."""
+
+    def __init__(self, llm: Any):
+        self._llm = llm
+
+    def __getattr__(self, name: str) -> Any:  # errors, usage and anything else the LLM has
+        return getattr(self._llm, name)
+
+    async def ask_json(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await self._llm.ask_json(*args, **kwargs)
+        except ConfigError as e:
+            raise _ConfigStop(e) from e
+
+
 def _usable_rate(fx: Any) -> bool:
     return isinstance(fx, (int, float)) and not isinstance(fx, bool) and math.isfinite(fx) and fx > 0
 
@@ -313,13 +359,14 @@ def _say(line: str, *, err: bool = False) -> None:
 
 
 def _flush_errors(ctx: Ctx, source: str) -> None:
-    """Move new problems from ctx.errors and the source clients' notes to the errors table.
+    """Move new problems from ctx.errors and the notes of the source clients and of the Claude
+    layer (calls that gave no answer, ClaudeLLM.errors) to the errors table.
 
     Messages already logged for this run (a note repeated by a resumed process) are skipped.
     """
     lines = [str(line) for line in ctx.errors]
     ctx.errors.clear()
-    for client, name in ((ctx.cj, "cj"), (ctx.ml, "mercadolivre")):
+    for client, name in ((ctx.cj, "cj"), (ctx.ml, "mercadolivre"), (ctx.llm, "claude")):
         notes = getattr(client, "errors", None)
         if isinstance(notes, list) and notes:
             lines += [f"{source}: {name}: {note}" for note in notes]
@@ -334,23 +381,33 @@ def _flush_errors(ctx: Ctx, source: str) -> None:
             db.log_error(ctx.conn, ctx.run_id, source, line)
 
 
+def _usage(ctx: Ctx) -> dict[str, dict[str, int]]:
+    """Claude calls and tokens per model so far in this run (ClaudeLLM.usage); {} if not kept."""
+    usage = getattr(ctx.llm, "usage", None)
+    return usage if isinstance(usage, dict) else {}
+
+
 def _save_budget(ctx: Ctx) -> None:
-    budget = Budget(searches_left=ctx.searches_left, youtube_left=ctx.youtube_left)
+    budget = Budget(searches_left=ctx.searches_left, youtube_left=ctx.youtube_left, usage=_usage(ctx))
     db.save_items(ctx.conn, ctx.run_id, BUDGET, [budget])
 
 
 def _prepare(ctx: Ctx) -> None:
-    """Notes for missing optional sources, and the budget a paused process left."""
+    """Refuse to run without YouTube; note a missing Mercado Livre; restore the budget and the
+    Claude usage a paused process left."""
+    if not (ctx.youtube_key or "").strip():
+        raise ConfigError(YT_MISSING.format(env=ENV_PATH))
     if ctx.ml is None:
         ctx.errors.append(ML_NOTE)
         # Without a client there is nothing to ask; collect would add a second note per category.
         ctx.settings = ctx.settings.model_copy(update={"mercadolivre_categories": {}})
-    if not (ctx.youtube_key or "").strip():
-        ctx.errors.append(YT_NOTE)
     saved = db.load_items(ctx.conn, ctx.run_id, BUDGET, Budget)
     if saved:
         ctx.searches_left = min(ctx.searches_left, saved[-1].searches_left)
         ctx.youtube_left = min(ctx.youtube_left, saved[-1].youtube_left)
+        live = getattr(ctx.llm, "usage", None)
+        if isinstance(live, dict) and not live:  # this process has made no call yet
+            live.update({model: dict(totals) for model, totals in saved[-1].usage.items()})
 
 
 def _finish_stage(ctx: Ctx, stage: str) -> None:
@@ -370,7 +427,8 @@ async def run_pipeline(
     stores_path: Path,
     conn: sqlite3.Connection | None = None,
 ) -> int:
-    """Run or resume the weekly run; return the exit code (0 done, 75 paused, 1 failed).
+    """Run or resume the weekly run; return the exit code (0 done, 75 paused or resumable, 78
+    configuration problem, 1 closed as failed).
 
     `ctx_factory(conn, run)` builds the run's Ctx and may be async. Without `conn` the
     database at DB_PATH is opened and closed here. Prints a one-line result.
@@ -390,12 +448,22 @@ async def _run(ctx_factory, now: datetime, conn: sqlite3.Connection, out_dir: Pa
     try:
         made = ctx_factory(conn, state.run)
         state.ctx = await made if inspect.isawaitable(made) else made
+        state.ctx.llm = _StopOnConfigError(state.ctx.llm)
         html = await _stages(state, out_dir, stores_path)
     except UsageLimitError:
         _close(state, conn, "paused")
         _say("pra run: paused at the Claude plan usage limit. Run `pra run` again after the limit "
-             "resets to resume (exit code 75).")
+             f"resets to resume (exit code {EXIT_PAUSED}).")
         return EXIT_PAUSED
+    except (ConfigError, _ConfigStop) as stop:  # a sign-in or billing problem: only the owner can fix it
+        error = stop.error if isinstance(stop, _ConfigStop) else stop
+        # Kept open without counting as a crash: once it is fixed, the next start goes on from the
+        # last finished stage.
+        _close(state, conn, "paused", note=f"{state.stage} stage stopped: {_one_line(error)}")
+        _say(f"pra run: stopped during the {state.stage} stage: {db.redact(str(error))} Retrying cannot "
+             "fix this. Once it is fixed, run `pra run` again (or scripts\\run_now.ps1) to go on from the "
+             f"last finished stage (exit code {EXIT_CONFIG}).")
+        return EXIT_CONFIG
     except Exception as e:  # an SDK or CLI crash, a bug or broken data: record it and stop
         detail = _one_line(e)
         crashes = _count_crash(conn, state.run.id)
@@ -405,11 +473,13 @@ async def _run(ctx_factory, now: datetime, conn: sqlite3.Connection, out_dir: Pa
         _close(state, conn, "failed" if closed else "paused", error=e)
         if closed:
             _say(f"pra run: failed during the {state.stage} stage: {detail}. This run has now failed "
-                 f"{crashes} times, so it is closed; the next `pra run` starts a new run (exit code 1).")
-        else:
-            _say(f"pra run: failed during the {state.stage} stage: {detail}. Run `pra run` again to "
-                 "resume from the last finished stage (exit code 1).")
-        return EXIT_FAILED
+                 f"{crashes} times, so it is closed; the next `pra run` starts a new run (exit code "
+                 f"{EXIT_FAILED}).")
+            return EXIT_FAILED
+        _say(f"pra run: failed during the {state.stage} stage: {detail}. Task Scheduler starts it again "
+             "later, or run `pra run` again to resume from the last finished stage (exit code "
+             f"{EXIT_PAUSED}).")
+        return EXIT_PAUSED
     db.finish_run(conn, state.run.id, "done")
     _say(f"pra run: done. Report: {html}")
     return EXIT_DONE
@@ -430,11 +500,14 @@ def _count_crash(conn: sqlite3.Connection, run_id: int) -> int:
     return count
 
 
-def _close(state: _State, conn: sqlite3.Connection, status: str, *, error: BaseException | None = None) -> None:
+def _close(state: _State, conn: sqlite3.Connection, status: str, *, error: BaseException | None = None,
+           note: str | None = None) -> None:
     try:
         if state.ctx is not None:
             _flush_errors(state.ctx, state.stage)
             _save_budget(state.ctx)  # a resumed process continues this budget
+        if note is not None:  # one line for the run summary
+            db.log_error(conn, state.run.id, "pipeline", note)
         if error is not None:
             # One line for the run summary; the traceback stays in the database only.
             db.log_error(conn, state.run.id, "pipeline", f"{state.stage} stage crashed: {_one_line(error)}")
@@ -1042,6 +1115,7 @@ def _summary(ctx: Ctx, candidates: list[Candidate], screened: list[Screened], re
                                      if source != TRACE_SOURCE)),
         "fx": ctx.fx,
         "fx_date": saved_fx[-1].published if saved_fx else None,
+        "usage": {model: dict(totals) for model, totals in _usage(ctx).items()},
     }
 
 
@@ -1053,23 +1127,28 @@ def _env(name: str) -> str:
 
 
 def main_run() -> int:
-    """`pra run`: load .env, refuse API billing, then run (or resume) the weekly pipeline."""
+    """`pra run`: load .env, refuse API billing and missing keys or settings (exit code 78, before
+    any Claude call), then run (or resume) the weekly pipeline."""
     load_dotenv(ENV_PATH, override=False)
     try:
         assert_plan_billing()
     except ConfigError as e:
-        _say(f"pra run: {e}", err=True)
-        return EXIT_FAILED
+        _say(f"pra run: {e} (exit code {EXIT_CONFIG})", err=True)
+        return EXIT_CONFIG
     cj_key = _env("CJ_API_KEY")
     if not cj_key:
         _say(f"pra run: CJ_API_KEY is not set. Add your CJ Dropshipping API key to {ENV_PATH}: the run "
-             "needs CJ for supplier prices, stock and freight.", err=True)
-        return EXIT_FAILED
+             f"needs CJ for supplier prices, stock and freight (exit code {EXIT_CONFIG}).", err=True)
+        return EXIT_CONFIG
+    if not _env("YOUTUBE_API_KEY"):
+        _say(f"pra run: {YT_MISSING.format(env=ENV_PATH)} (exit code {EXIT_CONFIG})", err=True)
+        return EXIT_CONFIG
     try:
         settings = load_settings(SETTINGS_PATH)
     except Exception as e:  # a hand-edited settings file that does not parse or validate
-        _say(f"pra run: could not read {SETTINGS_PATH}: {type(e).__name__}: {e}", err=True)
-        return EXIT_FAILED
+        _say(f"pra run: could not read {SETTINGS_PATH} ({type(e).__name__}: {e}). Fix the file, or "
+             f"remove the lines you changed (exit code {EXIT_CONFIG}).", err=True)
+        return EXIT_CONFIG
     lock_path = DB_PATH.parent / LOCK_NAME
     lock = _acquire_lock(lock_path)
     if lock is None:
@@ -1080,6 +1159,9 @@ def main_run() -> int:
         return EXIT_BUSY
     try:
         return asyncio.run(_main(settings, cj_key))
+    except ConfigError as e:  # run_pipeline handles these; this covers the code around it
+        _say(f"pra run: {e} (exit code {EXIT_CONFIG})", err=True)
+        return EXIT_CONFIG
     finally:
         _release_lock(lock)
 

@@ -352,6 +352,30 @@ def _history_view(rows: list[HistoryRow]) -> list[dict]:
     } for r in rows]
 
 
+def _whole(value: Any) -> int:
+    return int(value) if _is_number(value) and not math.isinf(value) and value > 0 else 0
+
+
+def _usage_lines(usage: Any) -> list[str]:
+    """One line per Claude model: calls, tokens in (and how many were read from cache), tokens out.
+
+    `usage` is ClaudeLLM.usage: per model, calls, input_tokens, output_tokens and
+    cache_read_input_tokens. Tokens in counts the input tokens and the cache reads.
+    """
+    if not isinstance(usage, dict):
+        return []
+    lines = []
+    for model in sorted(usage):
+        totals = usage[model] if isinstance(usage[model], dict) else {}
+        calls = _whole(totals.get("calls"))
+        cached = _whole(totals.get("cache_read_input_tokens"))
+        tokens_in = _whole(totals.get("input_tokens")) + cached
+        word = "call" if calls == 1 else "calls"
+        lines.append(f"{model}: {calls:,} {word}, {tokens_in:,} tokens in ({cached:,} read from cache), "
+                     f"{_whole(totals.get('output_tokens')):,} tokens out")
+    return lines
+
+
 def _summary_view(summary: dict) -> dict:
     filtered = summary.get("filtered_out") or {}
     rows = sorted(filtered.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -361,6 +385,7 @@ def _summary_view(summary: dict) -> dict:
         "filtered_total": _count(sum(filtered.values())) if filtered else _count(0),
         "deep_dives": _count(summary.get("deep_dives")),
         "searches": _count(summary.get("searches")),
+        "usage": _usage_lines(summary.get("usage")),
         "errors": [str(e) for e in (summary.get("errors") or [])],
         "fx": None,
     }

@@ -99,6 +99,14 @@ No past picks are due for a check this week.
 {% endfor %}
 - Deep dives: {{ summary.deep_dives }}
 - Web searches used: {{ summary.searches }}
+{% if summary.usage %}
+- Claude usage:
+{% for line in summary.usage %}
+  - {{ line|md }}
+{% endfor %}
+{% else %}
+- Claude usage: none recorded
+{% endif %}
 {% if summary.fx %}
 - USD/BRL rate (PTAX, Banco Central do Brasil): {{ summary.fx.rate }} (published {{ summary.fx.date }})
 {% endif %}

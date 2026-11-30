@@ -18,15 +18,16 @@ from types import SimpleNamespace
 import pytest
 
 from pra import db, pipeline
-from pra.config import Caps, Settings
+from pra.config import Caps, ConfigError, Settings
 from pra.http import SourceError
-from pra.llm import ClaudeLLM, UsageLimitError
+from pra.llm import ClaudeLLM, PlanAuthError, UsageLimitError
 from pra.models import Candidate, Evidence, Freight, MLItem, StoreItem, SupplierOffer
 from pra.sources.cj import CJClient
 from pra.sources.mercadolivre import MLClient
 from pra.stages import Ctx
 from pra.stages import collect as collect_mod
 from pra.stages import track as track_mod
+from pra.stages.research import Researched
 
 NOW = datetime(2026, 11, 29, 2, 0)
 TODAY = NOW.date()
@@ -73,7 +74,6 @@ BRACE = StoreItem(store=BRACE_STORE, title="Upper Back Posture Support Brace", p
 
 SETTINGS = Settings(seed_keywords={}, mercadolivre_categories={})
 ML_NOTE = "Mercado Livre not configured: Brazil trend and price signals skipped"
-YT_NOTE = "YouTube key missing: no product can qualify for a list (YouTube is the durability signal)"
 
 
 def slug(text: str) -> str:
@@ -91,24 +91,32 @@ class FakeClaude:
     """Answers each reply schema from the prompt. Records calls by schema name.
 
     limits={"ResearchReply": 2} raises UsageLimitError on the 2nd research call; boom={"CriticReply":
-    exc} raises exc on every critic call; schema names in `forbid` must not be asked at all; products
-    named in `excluded` fail the model check. The title match picks listings whose title holds the
-    product name or a keyword, plus the titles in also_match[name]. match="silent" answers the title
-    match for no product, match="invalid" gives no valid reply.
+    exc} raises exc on every critic call, boom={"ResearchReply": (2, exc)} only on the 2nd; schema
+    names in `fail` give no answer the way ClaudeLLM does for a failed call (None, plus a line in
+    `errors`); schema names in `forbid` must not be asked at all; products named in `excluded` fail
+    the model check, and products named in `reject` are rejected by the critic. The title match
+    picks listings whose title holds the product name or a keyword, plus the titles in
+    also_match[name]. match="silent" answers the title match for no product, match="invalid" gives
+    no valid reply. Like ClaudeLLM, `usage` adds up calls and tokens per model (100 in, 10 out and
+    1,000 read from cache per call).
     """
 
     def __init__(self, *, limits=None, forbid=(), excluded=("Yoga Mat",), match="normal", also_match=None,
-                 boom=None):
+                 boom=None, fail=(), reject=()):
         self.limits = dict(limits or {})
         self.forbid = set(forbid)
         self.excluded = set(excluded)
+        self.reject = set(reject)
         self.match = match
         self.also_match = {name: {t.lower() for t in titles} for name, titles in (also_match or {}).items()}
         self.boom = dict(boom or {})
+        self.fail = set(fail)
         self.calls: list[str] = []
         self.models: list[tuple[str, str]] = []
         self.researched: list[tuple[str, str]] = []
         self.checked: list[str] = []  # products the exclusion check answered
+        self.errors: list[str] = []
+        self.usage: dict[str, dict[str, int]] = {}
 
     async def ask_json(self, prompt, schema, *, model, tools=None, max_turns=1):
         name = schema.__name__
@@ -116,10 +124,21 @@ class FakeClaude:
         self.models.append((name, model))
         if name in self.forbid:
             raise AssertionError(f"{name} must not be asked on this run")
+        totals = self.usage.setdefault(model, {"calls": 0, "input_tokens": 0, "output_tokens": 0,
+                                               "cache_read_input_tokens": 0})
+        for key, n in (("calls", 1), ("input_tokens", 100), ("output_tokens", 10), ("cache_read_input_tokens", 1000)):
+            totals[key] += n
         if self.limits.get(name) == self.calls.count(name):
             raise UsageLimitError(f"fake plan limit during {name}")
         if name in self.boom:
-            raise self.boom[name]
+            boom = self.boom[name]
+            if not isinstance(boom, tuple):
+                raise boom
+            if boom[0] == self.calls.count(name):
+                raise boom[1]
+        if name in self.fail:
+            self.errors.append(f"{model} call failed, so it gave no answer: CLIConnectionError: fake CLI crash")
+            return None, 0
         result = getattr(self, "_" + name)(prompt)
         data, used = result if isinstance(result, tuple) else (result, 0)
         if data is None:  # what ClaudeLLM returns after a failed repair retry
@@ -181,7 +200,9 @@ class FakeClaude:
 
     def _CriticReply(self, prompt):
         return {"verdicts": [{"candidate_id": r["candidate_id"], "country": r["country"],
-                              "case_against": "Crowded.", "keep": True, "reason": "Survives the case."}
+                              "case_against": "Crowded.", "keep": r["name"] not in self.reject,
+                              "reason": ("Too many look-alike listings." if r["name"] in self.reject
+                                         else "Survives the case.")}
                              for r in block(prompt, "products")]}
 
     def _ProseReply(self, prompt):
@@ -548,12 +569,14 @@ async def test_usage_limit_in_filter_does_not_repeat_model_calls(tmp_path, web):
 
 async def test_crash_resumes_from_the_last_finished_stage(tmp_path, web, monkeypatch, capsys):
     crash = RuntimeError("Command failed with exit code 1 (claude CLI)")  # a transient SDK or CLI failure
-    assert await run_once(tmp_path, FakeClaude(boom={"CriticReply": crash}), FakeCJ(), FakeML()) == 1
+    # Exit code 75, like a pause: Task Scheduler starts the run again and it resumes (review I1).
+    assert await run_once(tmp_path, FakeClaude(boom={"CriticReply": crash}), FakeCJ(), FakeML()) == 75
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "paused"  # kept open for the next start, unlike a closed run
     assert stage_done(conn) == "research"
     conn.close()
-    assert "again to resume" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "again to resume" in out and "exit code 75" in out
 
     # The next start (a Task Scheduler retry or a manual run) reuses every checkpoint: the four
     # deep dives already paid for are not asked again.
@@ -573,12 +596,14 @@ async def test_crash_resumes_from_the_last_finished_stage(tmp_path, web, monkeyp
 async def test_run_that_keeps_crashing_is_closed_after_three_tries(tmp_path, web, capsys):
     for attempt in (1, 2, 3):
         cj = FakeCJ(freight_boom=RuntimeError("freight parser bug"))
-        assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), now=NOW + timedelta(hours=5 * attempt)) == 1
+        code = await run_once(tmp_path, FakeClaude(), cj, FakeML(), now=NOW + timedelta(hours=5 * attempt))
+        assert code == (1 if attempt == 3 else 75)  # 1 only once the run is closed
         conn = open_db(tmp_path)
         assert db.status_of(conn, 1) == ("failed" if attempt == 3 else "paused")
         assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
         conn.close()
-    assert "starts a new run" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "starts a new run" in out and "exit code 1" in out
 
     # A bug that fails the same way every time does not loop: the closed run is not resumed.
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=NOW + timedelta(hours=20)) == 0
@@ -593,7 +618,7 @@ async def test_crash_after_picks_are_chosen_stores_them_only_with_the_report(tmp
 
     render = pipeline.report_stage.render
     monkeypatch.setattr(pipeline.report_stage, "render", broken_render)
-    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 1
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 75
     conn = open_db(tmp_path)
     assert stage_done(conn) == "track" and picks_in_db(conn) == []  # no report showed them yet
     conn.close()
@@ -604,6 +629,78 @@ async def test_crash_after_picks_are_chosen_stores_them_only_with_the_report(tmp
                           FakeCJ(forbid=True), FakeML(forbid=True), now=NOW + timedelta(hours=5)) == 0
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
+
+
+async def test_sign_in_problem_mid_research_stops_with_78_and_resumes_after_the_fix(tmp_path, web, monkeypatch,
+                                                                                    capsys):
+    expired = PlanAuthError("Not logged in · Please run /login")
+    first = FakeClaude(boom={"ResearchReply": (2, expired)})
+    assert await run_once(tmp_path, first, FakeCJ(), FakeML()) == 78
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "paused"  # kept open: once signed in again, the run goes on
+    assert stage_done(conn) == "shortlist"
+    # The item whose call met the sign-in problem is not stored as "research failed" (the research
+    # stage turns any other failed call into that), and the stop is not counted as a crash.
+    assert [r.research.risk_flags for r in db.load_items(conn, 1, "research", Researched)] == [[]]
+    assert db.load_items(conn, 1, pipeline.FAILURES, pipeline.Failures) == []
+    assert "Not logged in" in logged(conn)
+    conn.close()
+    out = capsys.readouterr().out
+    assert "exit code 78" in out and "claude.exe" in out and "/login" in out
+
+    # Signed in again, the next start resumes: nothing before research runs again, and only the
+    # three items not yet researched are asked.
+    forbid_web(monkeypatch)
+    second = FakeClaude(forbid=BEFORE_RESEARCH)
+    assert await run_once(tmp_path, second, FakeCJ(forbid=True), FakeML(forbid=True),
+                          now=NOW + timedelta(hours=5)) == 0
+    assert len(second.researched) == 3
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
+    assert "research failed" not in report_md(tmp_path)
+
+
+async def test_config_problem_found_by_a_claude_call_exits_78(tmp_path, web, capsys):
+    refused = ConfigError("ANTHROPIC_BASE_URL is set, so Claude calls would not go to your Claude Pro sign-in.")
+    llm = FakeClaude(boom={"WebReply": refused})
+    assert await run_once(tmp_path, llm, FakeCJ(), FakeML()) == 78
+    assert llm.calls == ["WebReply"]
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "paused"
+    assert "ANTHROPIC_BASE_URL" in logged(conn)
+    assert "ANTHROPIC_BASE_URL" in capsys.readouterr().out
+
+
+async def test_a_claude_call_that_failed_is_listed_in_the_run_summary(tmp_path, web):
+    llm = FakeClaude(fail={"CriticReply"})  # ClaudeLLM gives no answer for a crashed call (review I2)
+    assert await run_once(tmp_path, llm, FakeCJ(), FakeML()) == 0
+    md = report_md(tmp_path)
+    assert "claude-opus-5-5 call failed, so it gave no answer: CLIConnectionError" in md
+    assert "critic: no valid reply" in md
+    assert llm.errors == []  # moved to the run's errors, so a later stage does not list them again
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "done" and picks_in_db(conn) == []
+
+
+async def test_claude_usage_in_the_summary_includes_a_paused_process(tmp_path, web, monkeypatch):
+    first = FakeClaude(limits={"ResearchReply": 2})
+    assert await run_once(tmp_path, first, FakeCJ(), FakeML()) == 75
+    forbid_web(monkeypatch)
+    second = FakeClaude(forbid=BEFORE_RESEARCH)
+    assert await run_once(tmp_path, second, FakeCJ(forbid=True), FakeML(forbid=True),
+                          now=NOW + timedelta(hours=5)) == 0
+
+    calls: dict[str, int] = {}  # every call either process made, the one that met the limit too
+    for _, model in first.models + second.models:
+        calls[model] = calls.get(model, 0) + 1
+    assert set(calls) == {SETTINGS.models.extract, SETTINGS.models.research, SETTINGS.models.critic}
+    md = report_md(tmp_path)
+    for model, n in calls.items():
+        assert (f"{model}: {n:,} calls, {n * 1100:,} tokens in ({n * 1000:,} read from cache), "
+                f"{n * 10:,} tokens out") in md
+    conn = open_db(tmp_path)
+    saved = db.load_items(conn, 1, pipeline.BUDGET, pipeline.Budget)[-1].usage
+    assert {model: totals["calls"] for model, totals in saved.items()} == calls
 
 
 async def test_store_whose_listing_set_the_price_counts_as_selling_it(tmp_path, web):
@@ -739,17 +836,15 @@ async def test_missing_mercado_livre_gives_one_clear_note(tmp_path, web):
     assert picks[("Cable Organizer", "BR")]["signals"]["ml_sold"] is None
 
 
-async def test_missing_youtube_key_gives_one_clear_note(tmp_path, web):
+async def test_missing_youtube_key_refuses_before_any_claude_call(tmp_path, web, capsys):
+    # Without YouTube no product can qualify for a list, so the report would be empty by
+    # construction: the run refuses instead of spending plan usage on it (review M9).
     llm = FakeClaude()
-    assert await run_once(tmp_path, llm, FakeCJ(), FakeML(), youtube_key=None) == 0
-
-    md = report_md(tmp_path)
-    assert md.count(YT_NOTE) == 1
-    assert md.count("Only 0 products met the evidence bar this week.") == 4
-    assert web.yt.calls == []
-    assert "ResearchReply" not in llm.calls
-    conn = open_db(tmp_path)
-    assert db.status_of(conn, 1) == "done" and picks_in_db(conn) == []
+    assert await run_once(tmp_path, llm, FakeCJ(forbid=True), FakeML(forbid=True), youtube_key=None) == 78
+    assert llm.calls == []
+    assert web.yt.calls == [] and web.shop.calls == [] and web.collect_shop.calls == []
+    assert not (tmp_path / "reports").exists()
+    assert "YOUTUBE_API_KEY" in capsys.readouterr().out
 
 
 async def test_youtube_key_or_quota_error_stops_lookups(tmp_path, web, monkeypatch):
@@ -828,10 +923,10 @@ async def test_resumed_run_keeps_youtube_budget_for_tracking(tmp_path, web, monk
     assert "2 past product(s) are due for a YouTube re-check" in md
 
 
-async def test_unexpected_error_exits_1_and_logs_redacted(tmp_path, web, monkeypatch, capsys):
+async def test_unexpected_error_exits_75_and_logs_redacted(tmp_path, web, monkeypatch, capsys):
     monkeypatch.setenv("CJ_API_KEY", "cj-secret-value-123")
     cj = FakeCJ(freight_boom=RuntimeError("boom with cj-secret-value-123"))
-    assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 1
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 75  # resumable: the next start goes on
 
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "paused"  # the next start resumes it (up to three crashes)
@@ -910,16 +1005,21 @@ def _capture_run(monkeypatch, *, ptax=None):
     return seen
 
 
-def test_refuses_with_api_key(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+@pytest.mark.parametrize(("name", "value"), [
+    ("ANTHROPIC_API_KEY", "sk-ant-test"),
+    ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/from-the-desktop-app"),
+])
+def test_refuses_with_api_key(tmp_path, monkeypatch, capsys, name, value):
+    monkeypatch.setenv(name, value)
     _isolate_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(pipeline, "ClaudeLLM", _forbid)
     monkeypatch.setattr(pipeline, "run_pipeline", _forbid)
     monkeypatch.setattr(pipeline, "make_client", _forbid)
     monkeypatch.setattr(pipeline.db, "connect", _forbid)
 
-    assert pipeline.main_run() == 1
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+    assert pipeline.main_run() == 78  # a setup problem: retrying cannot help
+    err = capsys.readouterr().err
+    assert name in err and value not in err
     assert not (tmp_path / "data").exists()
 
 
@@ -931,7 +1031,7 @@ def test_refuses_when_env_file_sets_api_key(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pipeline, "make_client", _forbid)
     monkeypatch.setattr(pipeline.db, "connect", _forbid)
 
-    assert pipeline.main_run() == 1
+    assert pipeline.main_run() == 78
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
 
 
@@ -943,9 +1043,36 @@ def test_refuses_without_cj_key(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pipeline, "make_client", _forbid)
     monkeypatch.setattr(pipeline.db, "connect", _forbid)
 
-    assert pipeline.main_run() == 1
+    assert pipeline.main_run() == 78
     err = capsys.readouterr().err
     assert "CJ_API_KEY" in err and "yt-test-key" not in err
+
+
+def test_refuses_without_youtube_key(tmp_path, monkeypatch, capsys):
+    _undo_env(monkeypatch, *KEY_NAMES)
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\n")
+    monkeypatch.setattr(pipeline, "ClaudeLLM", _forbid)
+    monkeypatch.setattr(pipeline, "run_pipeline", _forbid)
+    monkeypatch.setattr(pipeline, "make_client", _forbid)
+    monkeypatch.setattr(pipeline.db, "connect", _forbid)
+
+    assert pipeline.main_run() == 78
+    err = capsys.readouterr().err
+    assert "YOUTUBE_API_KEY" in err and "cj-test-key" not in err
+    assert not (tmp_path / "data").exists()
+
+
+def test_refuses_with_an_unreadable_settings_file(tmp_path, monkeypatch, capsys):
+    _undo_env(monkeypatch, *KEY_NAMES)
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nYOUTUBE_API_KEY=yt-test-key\n")
+    (tmp_path / "settings.toml").write_text("[costs\nus_duty_rate = 0.25\n", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "ClaudeLLM", _forbid)
+    monkeypatch.setattr(pipeline, "run_pipeline", _forbid)
+    monkeypatch.setattr(pipeline, "make_client", _forbid)
+    monkeypatch.setattr(pipeline.db, "connect", _forbid)
+
+    assert pipeline.main_run() == 78
+    assert "settings.toml" in capsys.readouterr().err
 
 
 def test_main_run_builds_real_context(tmp_path, monkeypatch):
@@ -1018,7 +1145,7 @@ def let_go(fd):
 
 def test_second_process_leaves_a_running_run_alone(tmp_path, monkeypatch, capsys):
     _undo_env(monkeypatch, *KEY_NAMES)
-    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\n")
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nYOUTUBE_API_KEY=yt-test-key\n")
     real = {name: getattr(pipeline, name) for name in ("ClaudeLLM", "make_client")}
     real_connect = db.connect
     for name in real:
@@ -1045,19 +1172,19 @@ def test_second_process_leaves_a_running_run_alone(tmp_path, monkeypatch, capsys
 
 def test_main_run_without_optional_keys(tmp_path, monkeypatch):
     _undo_env(monkeypatch, *KEY_NAMES)
-    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nML_CLIENT_ID=ml-id\n")
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nYOUTUBE_API_KEY=yt-test-key\nML_CLIENT_ID=ml-id\n")
     seen = _capture_run(monkeypatch)
 
     assert pipeline.main_run() == 0
     ctx = seen["ctx"]
     assert ctx.ml is None  # no secret and no refresh token: Mercado Livre is not configured
-    assert ctx.youtube_key is None
     assert ctx.stores == {"us": [], "br": []}  # no competitor-stores file yet
 
 
 def test_main_run_uses_saved_ml_token_without_env_refresh_token(tmp_path, monkeypatch):
     _undo_env(monkeypatch, *KEY_NAMES)
-    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nML_CLIENT_ID=ml-id\nML_CLIENT_SECRET=ml-secret\n")
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nYOUTUBE_API_KEY=yt-test-key\n"
+                   "ML_CLIENT_ID=ml-id\nML_CLIENT_SECRET=ml-secret\n")
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "ml_token.json").write_text('{"refresh_token": "saved"}', encoding="utf-8")
     seen = _capture_run(monkeypatch)
@@ -1068,7 +1195,7 @@ def test_main_run_uses_saved_ml_token_without_env_refresh_token(tmp_path, monkey
 
 def test_main_run_without_exchange_rate_skips_brazil(tmp_path, monkeypatch):
     _undo_env(monkeypatch, *KEY_NAMES)
-    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\n")
+    _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nYOUTUBE_API_KEY=yt-test-key\n")
     seen = _capture_run(monkeypatch, ptax=SourceError("PTAX: no USD/BRL rate published", source="bcb-ptax"))
 
     assert pipeline.main_run() == 0

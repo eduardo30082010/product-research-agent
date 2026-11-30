@@ -304,6 +304,22 @@ def test_history_and_summary_sections(tmp_path):
         assert "mercadolivre: 403 trends unavailable" in text
 
 
+def test_claude_usage_per_model_in_the_summary(tmp_path):
+    # Spec section 11: the run summary shows Claude usage (review M10).
+    usage = {
+        "claude-sonnet-5-5": {"calls": 12, "input_tokens": 4200, "output_tokens": 9876,
+                              "cache_read_input_tokens": 150000},
+        "claude-haiku-5-5": {"calls": 1, "input_tokens": 300, "output_tokens": 40, "cache_read_input_tokens": 0},
+    }
+    html, md = read_both(render([], dict(SUMMARY, usage=usage), [], tmp_path, TODAY, S))
+    for text in (html, md):
+        assert "Claude usage" in text
+        assert "claude-sonnet-5-5: 12 calls, 154,200 tokens in (150,000 read from cache), 9,876 tokens out" in text
+        assert "claude-haiku-5-5: 1 call, 300 tokens in (0 read from cache), 40 tokens out" in text
+    html, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
+    assert "Claude usage: none recorded" in md and "none recorded" in html
+
+
 def test_prose_and_risks_rendered(tmp_path):
     p = pick(why="Buyers keep reviewing it.", risks=["Look-alike listings"])
     html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))

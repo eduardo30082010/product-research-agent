@@ -164,6 +164,10 @@ tr.strong th, tr.strong td { font-weight: 700; }
     {% endfor %}
     <tr><th>Deep dives</th><td class="num">{{ summary.deep_dives }}</td></tr>
     <tr><th>Web searches used</th><td class="num">{{ summary.searches }}</td></tr>
+    <tr><th>Claude usage</th><td class="num">{% if not summary.usage %}none recorded{% endif %}</td></tr>
+    {% for line in summary.usage %}
+    <tr><td class="sub" colspan="2">· {{ line }}</td></tr>
+    {% endfor %}
     {% if summary.fx %}
     <tr><th>USD/BRL rate (PTAX, Banco Central do Brasil)</th><td class="num">{{ summary.fx.rate }} (published {{ summary.fx.date }})</td></tr>
     {% endif %}
