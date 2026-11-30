@@ -24,7 +24,7 @@ h1 { font-size: 1.7rem; margin: 0 0 4px; }
 h2 { font-size: 1.35rem; margin: 40px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); }
 h3 { font-size: 1.1rem; margin: 24px 0 8px; color: var(--accent); }
 h4 { font-size: 1.05rem; margin: 0; }
-h5 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 4px; }
+h5, h3.label { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 4px; }
 p { margin: 4px 0; }
 a { color: var(--accent); overflow-wrap: anywhere; }
 .lede, .meta, .sub { color: var(--muted); }
@@ -173,14 +173,14 @@ tr.strong th, tr.strong td { font-weight: 700; }
     {% endif %}
   </table>
   {% if summary.funnel %}
-  <h5>Selection funnel</h5>
+  <h3 class="label">Selection funnel</h3>
   <table>
     {% for label, n in summary.funnel %}
     <tr><th>{{ label }}</th><td class="num">{{ n }}</td></tr>
     {% endfor %}
   </table>
   {% endif %}
-  <h5>Researched products</h5>
+  <h3 class="label">Researched products</h3>
   {% if summary.researched %}
   <div class="table-wrap">
   <table>
@@ -193,7 +193,7 @@ tr.strong th, tr.strong td { font-weight: 700; }
   {% else %}
   <p>No product was researched this week.</p>
   {% endif %}
-  <h5>Errors</h5>
+  <h3 class="label">Errors</h3>
   {% if summary.errors %}
   <ul>
     {% for e in summary.errors %}

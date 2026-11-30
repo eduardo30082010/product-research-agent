@@ -467,3 +467,14 @@ async def test_write_prose_no_picks_no_call():
     ctx = ctx_with([])
     assert await write_prose(ctx, []) == []
     assert ctx.llm.raw.calls == 0
+
+
+def test_heading_levels_never_skip(tmp_path):
+    """Screen readers navigate by heading level: no heading may be more than one level below the last."""
+    import re
+
+    html, _ = read_both(render([pick(contribution=20.0, price=40.0)], SUMMARY, [], tmp_path, TODAY, S))
+    levels = [int(n) for n in re.findall(r"<h([1-6])\b", html)]
+    assert levels and levels[0] == 1
+    for before, after in zip(levels, levels[1:]):
+        assert after <= before + 1, f"heading jumps from h{before} to h{after}: {levels}"
