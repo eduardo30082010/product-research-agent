@@ -1,16 +1,29 @@
-"""Command line: `pra spike` checks the plan setup, `pra run` runs the weekly pipeline."""
+"""Command line: `pra spike` checks the plan setup, `pra run` runs the weekly pipeline,
+`pra ml-auth` connects Mercado Livre once, and `pra check-keys` shows which keys are set."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import time
+from pathlib import Path
 
+from dotenv import dotenv_values
 from pydantic import BaseModel
 
-from pra.config import ConfigError, load_settings
+from pra import ml_auth
+from pra.config import ROOT, ConfigError, assert_plan_billing, load_settings
 from pra.llm import ClaudeLLM, UsageLimitError
+from pra.sources.mercadolivre import DEFAULT_TOKEN_PATH
+
+ENV_PATH = ROOT / ".env"
+ENV_EXAMPLE_PATH = ROOT / ".env.example"
+TOKEN_PATH = DEFAULT_TOKEN_PATH
+RUN_NEEDS = ("CJ_API_KEY", "YOUTUBE_API_KEY")  # Mercado Livre is optional; without YouTube nothing can be listed
+STANDARD_KEYS = ("CJ_API_KEY", "YOUTUBE_API_KEY", "ML_CLIENT_ID", "ML_CLIENT_SECRET", "ML_REDIRECT_URI",
+                 "ML_REFRESH_TOKEN")
 
 
 class Ok(BaseModel):
@@ -55,11 +68,66 @@ async def _spike() -> int:
     return 1 if failures else 0
 
 
+def check_keys(env_path: Path | None = None, example_path: Path | None = None,
+               token_path: Path | None = None) -> int:
+    """`pra check-keys`: say which keys named in .env.example are set, never their values.
+
+    Loads .env the way `pra run` does (python-dotenv, override=False). Blank counts as missing.
+    Returns 1 if a key the run needs is missing, else 0.
+    """
+    env_path = env_path or ENV_PATH
+    example_path = example_path or ENV_EXAMPLE_PATH
+    token_path = token_path or TOKEN_PATH
+    shown = ml_auth.shown_path
+    print(f"Checking {shown(env_path)} (values are never shown):")
+    if not env_path.is_file():
+        print(f"{shown(env_path)} does not exist yet. Copy .env.example to .env and fill it in.")
+    problem = ml_auth.load_env(env_path)
+    if problem:
+        print(f"WARNING: {problem}")
+    names: list[str] = []
+    if example_path.is_file():
+        try:
+            names = [name for name in dotenv_values(example_path) if name]
+        except (UnicodeDecodeError, OSError):
+            names = []
+    if not names:
+        print(f"{shown(example_path)} is missing or unreadable; checking the standard names.")
+        names = list(STANDARD_KEYS)
+    for name in dict.fromkeys([*names, *RUN_NEEDS]):
+        print(f"{name}: {'set' if _is_set(name) else 'missing'}")
+    if token_path.is_file():
+        print(f"{shown(token_path)}: found (Mercado Livre sign-in from 'uv run pra ml-auth'; "
+              "ML_REFRESH_TOKEN can stay empty)")
+    else:
+        print(f"{shown(token_path)}: not found (optional; run 'uv run pra ml-auth' to connect Mercado Livre)")
+    try:
+        assert_plan_billing()
+    except ConfigError:
+        print("WARNING: ANTHROPIC_API_KEY is set. It would bill the Claude API instead of your Pro plan, so "
+              "'pra run' refuses to start. Remove it from .env and from your Windows environment variables.")
+    missing = [name for name in RUN_NEEDS if not _is_set(name)]
+    if missing:
+        print(f"Missing keys the run needs: {', '.join(missing)}. Add them to .env, then run "
+              "'uv run pra check-keys' again.")
+        return 1
+    print("The keys the run needs are set. Mercado Livre is optional: without it, Brazil gets no Mercado Livre "
+          "trends.")
+    return 0
+
+
+def _is_set(name: str) -> bool:
+    return bool(os.environ.get(name, "").strip())
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="pra")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("spike", help="check models and web search on the Claude plan")
     sub.add_parser("run", help="run the weekly research pipeline")
+    auth = sub.add_parser("ml-auth", help="connect Mercado Livre once, through your browser")
+    auth.add_argument("--no-pkce", action="store_true", help=ml_auth.NO_PKCE_HELP)
+    sub.add_parser("check-keys", help="show which keys in .env are set, without their values")
     args = parser.parse_args(argv)
     try:
         if args.command == "spike":
@@ -68,6 +136,10 @@ def main(argv: list[str] | None = None) -> None:
             from pra.pipeline import main_run
 
             sys.exit(main_run())
+        if args.command == "ml-auth":
+            sys.exit(ml_auth.main(["--no-pkce"] if args.no_pkce else []))
+        if args.command == "check-keys":
+            sys.exit(check_keys())
     except ConfigError as e:
         print(f"Config error: {e}", file=sys.stderr)
         sys.exit(1)
