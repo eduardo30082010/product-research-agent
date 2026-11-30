@@ -72,6 +72,7 @@ def pick(
     why="",
     risks=None,
     fx=5.41,
+    history_weeks=None,
 ):
     e = econ(country, price, contribution)
     cand = Candidate(
@@ -93,7 +94,7 @@ def pick(
         freight=Freight(country=country, cost_usd=6.0, days_max=9, ships_from="CN"),
         economics=e,
         signals=Signals(youtube_quarters=[12, 8, 5, 3], store_count=3, ml_sold=ml_sold,
-                        first_seen=date(2025, 12, 1), providers={"cj", "youtube"}),
+                        first_seen=date(2025, 12, 1), providers={"cj", "youtube"}, history_weeks=history_weeks),
         research=Research(
             demand_summary="Steady review videos.",
             risk_flags=["ad policy: health claims"],
@@ -302,6 +303,37 @@ def test_history_and_summary_sections(tmp_path):
         assert "Old Pick" in text and "150" in text
         assert "missing data" in text and "12" in text
         assert "mercadolivre: 403 trends unavailable" in text
+
+
+def test_us_proven_note_promises_no_more_than_own_history_does(tmp_path):
+    # Review I4: own history adds a source and a demand point; it never fills a list by itself.
+    _, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert "until a few months of own history exist" not in us_proven
+    assert "at least 4 earlier completed weekly runs" in us_proven
+    assert "never puts a product in a list by itself" in us_proven
+
+
+@pytest.mark.parametrize(("weeks", "shown"), [
+    (6, "Seen in 6 earlier weekly runs"),
+    (1, "Seen in 1 earlier weekly run"),
+    (0, "Not seen in earlier weekly runs"),
+    (None, "unknown"),
+])
+def test_pick_shows_how_many_earlier_weekly_runs_saw_it(tmp_path, weeks, shown):
+    html, md = read_both(render([pick(history_weeks=weeks)], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert re.search(r"Own history\W+" + re.escape(shown) + r"\b", text), text
+
+
+def test_youtube_counts_are_labelled_as_estimates(tmp_path):
+    row = HistoryRow(pick_name="Old Pick", country="US", age_weeks=4, then=Signals(youtube_quarters=[6, 2, 1, 0]),
+                     now=Signals(youtube_quarters=[9, 6, 2, 1]), stock_now=300)
+    html, md = read_both(render([pick()], SUMMARY, [row], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert re.search(r"YouTube, estimated videos per 90 days, newest first\W+12, 8, 5, 3", text)
+        assert "YouTube, estimated videos per 90 days, latest (then → now)" in text
+        assert "YouTube videos per 90-day window" not in text
 
 
 def researched_row(name, country="US", list_name="proven", kept=False, reason="Too many look-alike listings."):

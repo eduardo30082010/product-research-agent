@@ -143,7 +143,7 @@ tr.strong th, tr.strong td { font-weight: 700; }
   {% if history %}
   <div class="table-wrap">
   <table>
-    <tr><th>Product</th><th>Country</th><th class="num">Age (weeks)</th><th class="num">YouTube videos, latest window (then → now)</th><th class="num">Competitor stores (then → now)</th><th class="num">Mercado Livre sold (then → now)</th><th class="num">Supplier stock now</th></tr>
+    <tr><th>Product</th><th>Country</th><th class="num">Age (weeks)</th><th class="num">YouTube, estimated videos per 90 days, latest (then → now)</th><th class="num">Competitor stores (then → now)</th><th class="num">Mercado Livre sold (then → now)</th><th class="num">Supplier stock now</th></tr>
     {% for h in history %}
     <tr><td>{{ h.name }}</td><td>{{ h.country }}</td><td class="num">{{ h.age_weeks }}</td><td class="num">{{ h.youtube }}</td><td class="num">{{ h.stores }}</td><td class="num">{{ h.ml_sold }}</td><td class="num">{{ h.stock_now }}</td></tr>
     {% endfor %}

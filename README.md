@@ -192,7 +192,9 @@ The report has one part for the United States (prices in USD) and one for Brazil
 - **Proven and rising**: steady demand for 12 months or more, plus growth in the last 90 days, seen by at least two independent sources.
 - **Emerging (higher risk)**: first seen in the last 90 days, and growing fast. The demand may not last.
 
-A list holds up to 5 products. The rules are never loosened to fill a list. When fewer products qualify, the list says "Only N products met the evidence bar this week" and names the missing evidence. Expect few US Proven picks at first. There is no free US search trend history, so they need a few months of the agent's own history.
+A list holds up to 5 products. The rules are never loosened to fill a list. When fewer products qualify, the list says "Only N products met the evidence bar this week" and names the missing evidence. When Claude researched products for a list but the critic rejected them all, the list says so instead, and the run summary gives the critic's reasons.
+
+Expect few US Proven picks. There is no free US search trend history. The agent's own history helps a little: a product that passed the filters in at least 4 earlier completed weekly runs counts as one more source, which raises its confidence, and gets one more demand point. But own history never puts a product in a list by itself. Each product shows "Seen in N earlier weekly runs".
 
 For each product you see:
 
@@ -201,14 +203,14 @@ For each product you see:
 - **Break-even ROAS**: the ad return you need so that ads do not lose money. It is the selling price divided by the profit per order. For example, 2.0 means every 1 dollar (or real) spent on ads must bring 2 in sales.
 - **Score**: 0 to 100, made of five parts that are each scored 0 to 10: demand, economics, competition, supplier and risk.
 - **Confidence**: high when at least three independent sources agree, medium with two, low with one. Two signals from the same provider count as one source. A product without a competitor price is always low and can only be in Emerging.
-- **Signals, supplier, top risks and evidence**: each link shows the date it was read.
+- **Signals, supplier, top risks and evidence**: each link shows the date it was read. The YouTube signal is the estimated videos per 90 days over the last year, newest first.
 - **Ad test plan**: a test budget of USD 50. For Brazil it is the same amount in BRL at the PTAX rate, rounded to R$10. The pass rule: run the ads until they have at least 2,000 impressions. The product passes if the cost per purchase is at or below its profit per order. If a purchase costs more, drop the product.
 - **unknown**: the agent could not find that value.
 
 At the end of the report:
 
-- **Past picks**: earlier picks, checked again after 4, 8 and 12 weeks. It shows YouTube videos, competitor stores and Mercado Livre sold counts (then and now), and the supplier stock now.
-- **Run summary**: products collected, products filtered out and why, deep dives, web searches used, the exchange rate, and any errors, such as a source that was down.
+- **Past picks**: earlier picks, checked again after 4, 8 and 12 weeks. It re-checks YouTube and the competitor stores (then and now) and the CJ supplier stock (now). Mercado Livre sold counts are not checked again, so that column shows only the first count.
+- **Run summary**: products collected, products filtered out and why, deep dives, web searches used, Claude usage per model (calls and tokens), the exchange rate, and any errors, such as a source that was down or a Claude call that gave no answer. Then the selection funnel (how many products were left after each step, from candidates to picks) and every researched product with the critic's verdict and reason.
 
 ## Changing settings
 

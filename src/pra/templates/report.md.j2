@@ -81,7 +81,7 @@ Every number is computed by code from the linked sources and dated. Missing valu
 ## Past picks
 
 {% if history %}
-| Product | Country | Age (weeks) | YouTube videos, latest window (then → now) | Competitor stores (then → now) | Mercado Livre sold (then → now) | Supplier stock now |
+| Product | Country | Age (weeks) | YouTube, estimated videos per 90 days, latest (then → now) | Competitor stores (then → now) | Mercado Livre sold (then → now) | Supplier stock now |
 |---|---|---|---|---|---|---|
 {% for h in history %}
 | {{ h.name|md }} | {{ h.country }} | {{ h.age_weeks }} | {{ h.youtube }} | {{ h.stores }} | {{ h.ml_sold }} | {{ h.stock_now }} |

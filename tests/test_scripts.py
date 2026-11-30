@@ -749,6 +749,26 @@ def test_readme_matches_the_retry_and_overlap_rules():
         assert wrong not in text, wrong
 
 
+def test_readme_promises_no_more_than_own_history_and_tracking_do():
+    # Review I4 and declined item 9: own history adds one source and one demand point and never
+    # lists a product by itself; past picks re-check YouTube, competitor stores and CJ stock only.
+    text = _readme()
+    for needed in (
+        "at least 4 earlier completed weekly runs",
+        "never puts a product in a list by itself",
+        "Seen in N earlier weekly runs",
+        "It re-checks YouTube and the competitor stores (then and now) and the CJ supplier stock (now)",
+        "Mercado Livre sold counts are not checked again",
+        "estimated videos per 90 days",
+    ):
+        assert needed in text, needed
+    for wrong in (
+        "they need a few months of the agent's own history",
+        "competitor stores and Mercado Livre sold counts (then and now)",
+    ):
+        assert wrong not in text, wrong
+
+
 def test_readme_youtube_quota_matches_the_code():
     per_run = Caps().youtube_products * len(WINDOW_DAYS) * YOUTUBE_UNITS_PER_CALL
     text = _readme()

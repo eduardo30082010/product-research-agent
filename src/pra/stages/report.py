@@ -44,8 +44,10 @@ MISSING_EVIDENCE = {
     ),
 }
 US_PROVEN_NOTE = (
-    "There is no free US search trend history, so US Proven picks stay rare until "
-    "a few months of own history exist."
+    "There is no free US search trend history, so US Proven picks are rare. The agent's own "
+    "history helps a little: a product that passed the filters in at least 4 earlier completed "
+    "weekly runs counts as one more source, which raises its confidence, and gets one more demand "
+    "point, but own history never puts a product in a list by itself."
 )
 
 SECRET_ENV_NAMES = (
@@ -257,6 +259,15 @@ def _quarters(signals: Signals) -> str:
     return ", ".join(_count(n) for n in q)
 
 
+def _seen_before(weeks: int | None) -> str:
+    """Signals.history_weeks: earlier completed weekly runs in which the product passed the filters."""
+    if not _is_number(weeks) or weeks < 0:
+        return UNKNOWN
+    if weeks == 0:
+        return "Not seen in earlier weekly runs"
+    return f"Seen in {_count(weeks)} earlier weekly {'run' if weeks == 1 else 'runs'}"
+
+
 def _stock(stock: dict[str, int]) -> str:
     if not stock:
         return UNKNOWN
@@ -313,10 +324,11 @@ def _pick_view(p: Pick, today: date) -> dict:
             ("Risk", _num(s.risk)),
         ],
         "signals": [
-            ("YouTube videos per 90-day window, newest first", _quarters(sig)),
+            ("YouTube, estimated videos per 90 days, newest first", _quarters(sig)),
             ("Competitor stores selling it", _count(sig.store_count)),
             ("Mercado Livre units sold", _count(sig.ml_sold)),
             ("First seen", _date(sig.first_seen)),
+            ("Own history", _seen_before(sig.history_weeks)),
             ("Independent sources", ", ".join(sorted(sig.providers)) or UNKNOWN),
         ],
         "why": _text(p.why),
