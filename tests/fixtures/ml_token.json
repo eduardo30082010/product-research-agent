@@ -1,0 +1,8 @@
+{
+    "access_token": "APP_USR-0000000000000000-112912-fixtureaccess0002-1234567",
+    "token_type": "bearer",
+    "expires_in": 21600,
+    "scope": "offline_access read write",
+    "user_id": 1234567,
+    "refresh_token": "TG-fixturerefresh0002-1234567"
+}

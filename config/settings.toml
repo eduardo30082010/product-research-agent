@@ -3,3 +3,9 @@
 # us_duty_rate = 0.30
 # [thresholds]
 # min_margin = 0.50
+
+# Mercado Livre Brasil top-level categories used for trend phrases (looked up 2026-11-29).
+# MLB1574 Casa, Móveis e Decoração; MLB1276 Esportes e Fitness; MLB1051 Celulares e Telefones
+# (phone stands, holders, mounts, cables). Use MLB1648 Informática for laptop and desk accessories.
+[mercadolivre]
+categories = { home = "MLB1574", fitness = "MLB1276", electronics_accessory = "MLB1051" }

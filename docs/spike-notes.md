@@ -24,3 +24,50 @@
 - Gotcha: a run started from inside the Claude desktop app inherits its `CLAUDE_*`/`ANTHROPIC_BASE_URL`
   variables. Scheduled and terminal runs do not. Test live runs from a normal terminal or the scheduler.
 - Plan usage per spike: not measured (owner can compare `/usage` before and after). Measured in Task 15.
+
+## 2026-11-29: Mercado Livre and Shopify (Task 7)
+
+No Mercado Livre app credentials exist yet, so nothing was called with a token. These findings come
+from the official docs at developers.mercadolivre.com.br (pt_br pages, read 2026-11-29) and one
+keyless call.
+
+- **Token flow.** `POST https://api.mercadolibre.com/oauth/token`, form fields `grant_type=refresh_token`,
+  `client_id`, `client_secret` and `refresh_token`. The access token lasts 6 hours (`expires_in` 21600).
+  The refresh token works once only: each refresh returns a new one, and only the latest one is accepted.
+  It expires after 6 months. Tokens are also cancelled if the password or the client secret changes, if
+  the user revokes the grant, or if the app makes no API call for 4 months. A rejected token answers
+  HTTP 400 `invalid_grant`.
+- **First refresh token.** The owner must do the authorization-code flow once in a browser. Open
+  `https://auth.mercadolivre.com.br/authorization?response_type=code&client_id=APP_ID&redirect_uri=URL`,
+  then POST `grant_type=authorization_code` with the code. The user must be the account admin, not an
+  operator. Then put the refresh token in `ML_REFRESH_TOKEN`.
+- **Token storage.** `MLClient` saves the newest access token, its expiry and the newest refresh token
+  to `data/ml_token.json` (git-ignored, written atomically). Later runs prefer that file over `.env`. If
+  the saved refresh token is rejected, the client tries the `.env` one once.
+- **Trends.** The docs (updated 2025-05-27) show `GET /trends/MLB` and `GET /trends/MLB/{category_id}`,
+  both with `Authorization: Bearer $ACCESS_TOKEN`. The reply is an array of 50 `{keyword, url}` objects,
+  updated weekly. The first 10 are the fastest-growing searches, the next 20 the most wanted, and the
+  last 20 the most popular. The docs do not say whether the user's own app token is enough, or whether
+  the endpoint needs other permissions. Expected: it works with the owner's token. Not yet confirmed.
+- **Item search.** The "Busca de itens" page (updated 2026-08-31) documents `/sites/$SITE_ID/search`
+  only by `seller_id` or `nickname`. The nickname search is being removed, and the seller search is
+  moving to `/users/{id}/items/search`. The page no longer shows a keyword (`q=`) search. Public item
+  resources give `available_quantity` only as ranges and no longer list `sold_quantity`. Community
+  reports (GitHub mercadolibre/golang-restclient issue 9, an r/devBR thread, a third-party blog that
+  tested on 2026-10-11) say `GET /sites/MLB/search?q=` answers 403 `forbidden`, even with a Bearer
+  token. Expected: `MLClient.search` returns `[]` and records one 403 error per run. Brazil competitor
+  prices then use the fallback price, so those items can only reach Emerging with low confidence.
+- **Keyless call.** `GET https://api.mercadolibre.com/sites/MLB/categories` without a token answered
+  HTTP 403 `PA_UNAUTHORIZED_RESULT_FROM_POLICIES`. Public resources need a token now too.
+- **Category IDs** in `config/settings.toml`: MLB1574 Casa, Móveis e Decoração; MLB1276 Esportes e
+  Fitness; MLB1051 Celulares e Telefones. They come from mercadolivre.com.br pages: official-store
+  lists filtered by `category=MLB1574` and `category=MLB1051`, and a page category map with
+  `'MLB1276':'Esportes e Fitness'`. The docs' category sample is for Argentina (MLA1574, MLA1276,
+  MLA1051), with the same top-level numbers.
+- **Fixtures.** The `tests/fixtures/ml_*.json` files (token, trends, `invalid_grant`, 403) are the
+  documented samples with placeholder values. `ml_search.json` uses the older search reply shape with
+  the documented item fields. It is not a live reply.
+- **Shopify.** `shopify_*.json` follows the public `/products.json` shape. It is not a live reply.
+  The fetcher stops at an empty page, and also when a store ignores `page` and repeats page 1.
+- **To confirm in the Task 15 live run:** trends with the owner's token, the status of `search?q=`,
+  and whether `sold_quantity` is present. Save one real reply per endpoint over the fixtures.
