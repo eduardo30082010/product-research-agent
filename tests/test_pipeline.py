@@ -230,11 +230,14 @@ DECOY = SupplierOffer(cj_pid="P-decoy", cj_vid="V-decoy", title="Garden Gnome St
 
 class FakeCJ:
     def __init__(self, *, forbid=False, no_offers=False, search_error=None, freight_error=None, freight_boom=None,
-                 decoy_only=()):
+                 decoy_only=(), name_misses=(), down=False, fail_for=()):
         self.forbid = forbid
         self.no_offers = no_offers
         self.decoy_only = set(decoy_only)  # products whose CJ search finds only an unrelated product
-        self.search_error = search_error  # text in a search keyword that raises SourceError
+        self.name_misses = {n.lower() for n in name_misses}  # products a search for the bare name does not find
+        self.down = down  # every search raises SourceError
+        self.fail_for = {k.lower() for k in fail_for}  # search texts that raise SourceError
+        self.search_error = search_error  # text in a search keyword that raises SourceError (case ignored)
         self.freight_error = freight_error  # (vid, country) that raises SourceError
         self.freight_boom = freight_boom  # exception raised by every freight call
         self.errors: list[str] = []
@@ -245,9 +248,10 @@ class FakeCJ:
         self.search_calls.append(keyword)
         if self.forbid:
             raise AssertionError("CJ search must not run on this run")
-        if self.search_error and self.search_error in keyword:
+        if (self.down or keyword.lower() in self.fail_for
+                or (self.search_error and self.search_error.lower() in keyword.lower())):
             raise SourceError("CJ product/listV2: HTTP 503 after 4 attempts", status=503, source="cj")
-        if self.no_offers:
+        if self.no_offers or keyword.lower() in self.name_misses:
             return []
         for name, spec in WORLD.items():
             if name.lower() in keyword.lower() and spec["weight"] is not None:
@@ -461,9 +465,10 @@ async def test_full_run_writes_report(tmp_path, web, capsys):
     assert llm.calls.count("ExclusionCheck") == 3
     assert llm.calls.count("ResearchReply") == 4
     assert llm.calls.count("CriticReply") == 1 and llm.calls.count("ProseReply") == 1
-    # One CJ search per candidate with its keywords joined; YouTube once per distinct passing
-    # candidate; each store catalog read once.
-    assert sorted(cj.search_calls) == sorted(" ".join(spec["keywords"]) for spec in WORLD.values())
+    # One CJ search per candidate with its name, and a second with its first two keywords joined only
+    # when the name finds no offer (the door stopper); YouTube once per distinct passing candidate;
+    # each store catalog read once.
+    assert cj.search_calls == [*WORLD, "door stopper door wedge"]
     assert sorted(web.yt.calls) == ["Cable Organizer", "Posture Corrector"]
     assert sorted(web.shop.calls) == [BR_STORE, US_STORE]
     # Mercado Livre is searched in Portuguese, once per product that still needs a Brazil price:
@@ -533,7 +538,7 @@ async def test_usage_limit_in_filter_resumes_without_repeating_cj(tmp_path, web)
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "paused" and stage_done(conn) == "normalize"
     conn.close()
-    assert len(first_cj.search_calls) == 5
+    assert len(first_cj.search_calls) == 6  # 5 names, and the door stopper's two keywords
 
     # The supplier lookups were saved per candidate, so the resumed filter does not repeat them.
     cj = FakeCJ(forbid=True)
@@ -770,6 +775,60 @@ async def test_cj_results_for_another_product_mean_no_supplier(tmp_path, web):
     assert DECOY.url not in md and "Garden Gnome" not in md
     conn = open_db(tmp_path)
     assert {name for name, _ in picks_by_name(conn)} == {"Cable Organizer"}
+
+
+async def test_cj_falls_back_to_the_first_two_keywords_and_a_resume_asks_neither_again(tmp_path, web):
+    # Review M3: CJ is searched with the product name; only when that finds no offer, once more with
+    # the first two keywords joined. Both answers are in the saved supply, so a resumed filter
+    # repeats neither search.
+    cj = FakeCJ(name_misses={"Posture Corrector"})
+    assert await run_once(tmp_path, FakeClaude(limits={"ExclusionCheck": 1}), cj, FakeML()) == 75
+    assert cj.search_calls[:2] == ["Posture Corrector", "posture corrector back brace"]
+    assert cj.search_calls.count("cable organizer cord holder") == 0  # the name found it
+
+    second = FakeCJ(forbid=True)
+    assert await run_once(tmp_path, FakeClaude(forbid={"WebReply", "GroupReply"}), second, FakeML(),
+                          now=NOW + timedelta(hours=5)) == 0
+    assert second.search_calls == [] and second.freight_calls == []
+    conn = open_db(tmp_path)
+    picks = picks_by_name(conn)
+    assert picks[("Posture Corrector", "US")]["offer"]["cj_pid"] == "P-posture-corrector"
+
+
+async def test_cj_outage_stops_cj_for_the_rest_of_the_filter(tmp_path, web):
+    # Review M4: after 3 CJ failures in a row the filter stops asking CJ, instead of waiting out
+    # the retries of every remaining candidate.
+    cj = FakeCJ(down=True)
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 0
+    assert cj.search_calls == ["Posture Corrector", "Cable Organizer", "Phone Stand"]
+
+    md = report_md(tmp_path)
+    assert "missing data: 6" in md and "CJ unavailable: 4" in md  # yoga mat and door stopper, both countries
+    assert md.count("CJ failed 3 times in a row") == 1
+    assert "2 candidate(s) marked 'CJ unavailable'" in md
+    conn = open_db(tmp_path)
+    assert db.status_of(conn, 1) == "done"
+    # The skipped candidates are not checkpointed: a resumed filter would ask CJ for them again.
+    assert len(db.load_items(conn, 1, pipeline.SUPPLY, pipeline.Supply)) == 3
+
+
+async def test_cj_breaker_counts_failures_in_a_row_only(tmp_path, web):
+    cj = FakeCJ(fail_for={"Posture Corrector", "Cable Organizer", "Yoga Mat", "Door Stopper"})
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 0
+    assert cj.search_calls == list(WORLD)  # the phone stand's answer broke the run of failures
+    md = report_md(tmp_path)
+    assert "CJ unavailable" not in md and "CJ failed 3 times in a row" not in md
+
+
+async def test_cj_freight_failures_count_towards_the_breaker(tmp_path, web):
+    freight_down = SourceError("CJ freight: HTTP 503 from developers.cjdropshipping.com", status=503)
+    cj = FakeCJ(freight_boom=freight_down, search_error="cable organizer")
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML()) == 0
+    # Posture corrector: the search answers, both freight quotes fail (2 in a row); the cable
+    # organizer's search fails (3 in a row), so the other three candidates are not asked.
+    assert cj.search_calls == ["Posture Corrector", "Cable Organizer"]
+    md = report_md(tmp_path)
+    assert "CJ unavailable: 6" in md and "3 candidate(s) marked 'CJ unavailable'" in md
 
 
 async def test_source_error_mid_filter_is_recorded_and_run_continues(tmp_path, web):

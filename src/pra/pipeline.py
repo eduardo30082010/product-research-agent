@@ -5,9 +5,12 @@ recorded with `db.mark_stage` when it finishes:
 
 1. collect    raw leads (stages.collect).
 2. normalize  canonical candidates (stages.normalize).
-3. filter     per candidate and country (US, BR): one CJ search with the candidate's keywords
-              joined, the offer whose title best matches (none when no title names the product or
-              shares a word with its name: CJ found other products), freight per country,
+3. filter     per candidate and country (US, BR): a CJ search with the candidate's name, and only
+              when that finds no offer a second one with its first two keywords joined (after
+              CJ_BREAKER CJ failures in a row CJ is not asked again in this stage, and the remaining
+              candidates get "CJ unavailable"), the offer whose title best matches (none when no
+              title names the product or shares a word with its name: CJ found other products),
+              freight per country,
               competitor prices in the country currency (US: competitor store catalogs; BR:
               Mercado Livre, searched with Brazilian Portuguese terms from one Haiku call per batch
               of candidates, which also join the Brazil item's keywords), kept only where one Haiku
@@ -143,6 +146,7 @@ MAX_FAILURES = 3  # crashes before a run is closed as failed and the next start 
 TRACE_SOURCE = "pipeline-trace"  # errors-table source of crash tracebacks, kept out of the report
 
 CJ_RESULTS = 10  # CJ results per filter search; each one costs a product/query request
+CJ_BREAKER = 3  # CJ failures in a row after which the filter stage stops asking CJ
 ML_RESULTS = 20  # Mercado Livre listings per Brazil price search
 MATCH_BATCH = 10  # candidates per Haiku title-match call (and per Portuguese-terms call)
 MAX_LISTINGS = 40  # store listings per product sent to the title match, most word overlap first
@@ -151,6 +155,7 @@ MAX_TERM_CHARS = 80
 
 NO_SUPPLIER = "no supplier"
 NO_RATE = "no exchange rate"
+CJ_UNAVAILABLE = "CJ unavailable"  # CJ was not asked: it failed CJ_BREAKER times in a row this stage
 EXCLUDED = "excluded"
 # Hard-filter reasons that do not depend on the selling price; they are checked before any price lookup.
 PRICE_FREE = frozenset({"missing data", "weight", "stock", "delivery days"})
@@ -201,6 +206,7 @@ class Supply(BaseModel):
     offer: SupplierOffer | None = None
     freight: dict[str, Freight | None] = {}
     failed: bool = False  # the CJ search failed: supply is unknown, not absent
+    skipped: bool = False  # CJ was not asked (CJ_UNAVAILABLE); such a record is never saved
 
 
 class Terms(BaseModel):
@@ -622,8 +628,37 @@ def _words(text: str) -> frozenset[str]:
     return frozenset(w for w in _WORD.findall(text.casefold()) if len(w) >= 3 and w not in STOP_WORDS)
 
 
-def _cj_query(c: Candidate) -> str:
-    return " ".join(" ".join(k.split()) for k in c.keywords if k.strip()) or c.name
+def _cj_queries(c: Candidate) -> list[str]:
+    """CJ search texts for a candidate, in order: its name, then its first two keywords joined.
+
+    The second is asked only when the first finds no offer. Many joined keywords find nothing on
+    CJ, so the name comes first. A text that repeats an earlier one (case ignored) is left out.
+    """
+    name = " ".join(c.name.split())
+    keywords = " ".join(" ".join(k.split()) for k in [k for k in c.keywords if k.strip()][:2])
+    texts = [name] if name else []
+    if keywords and keywords.casefold() != name.casefold():
+        texts.append(keywords)
+    return texts
+
+
+@dataclass
+class _CJCalls:
+    """The filter stage's CJ searches by text in this process (None = failed), and the CJ failures
+    in a row, which stop CJ for the rest of the stage at CJ_BREAKER."""
+
+    results: dict[str, list[SupplierOffer] | None] = field(default_factory=dict)
+    failures_in_a_row: int = 0
+
+    @property
+    def down(self) -> bool:
+        return self.failures_in_a_row >= CJ_BREAKER
+
+    def answered(self) -> None:
+        self.failures_in_a_row = 0
+
+    def failed(self) -> None:
+        self.failures_in_a_row += 1
 
 
 def _best_offer(c: Candidate, offers: list[SupplierOffer]) -> SupplierOffer | None:
@@ -649,32 +684,57 @@ def _best_offer(c: Candidate, offers: list[SupplierOffer]) -> SupplierOffer | No
 
 
 async def _supplies(ctx: Ctx, candidates: list[Candidate]) -> dict[str, Supply]:
-    """Each candidate's CJ results, saved one by one so a resumed filter does not repeat them."""
+    """Each candidate's CJ results, saved one by one so a resumed filter does not repeat them.
+
+    After CJ_BREAKER CJ failures in a row (searches and freight quotes; any answer resets the
+    count) CJ is not asked for the remaining candidates: they get CJ_UNAVAILABLE, and their
+    records are not saved, so a resumed filter asks CJ for them again.
+    """
     saved = {s.id: s for s in db.load_items(ctx.conn, ctx.run_id, SUPPLY, Supply)}
     if ctx.cj is None and any(c.id not in saved for c in candidates):
         ctx.errors.append("filter: no CJ client; supplier data is unknown for every product")
-    results: dict[str, list[SupplierOffer] | None] = {}  # by search text
+    calls = _CJCalls()
+    skipped = 0
     for c in candidates:
-        if c.id not in saved:
-            supply = await _supply(ctx, c, results)
-            db.save_items(ctx.conn, ctx.run_id, SUPPLY, [supply])
-            saved[c.id] = supply
+        if c.id in saved:
+            continue
+        if calls.down:
+            saved[c.id] = Supply(id=c.id, skipped=True)
+            skipped += 1
+            continue
+        supply = await _supply(ctx, c, calls)
+        db.save_items(ctx.conn, ctx.run_id, SUPPLY, [supply])
+        saved[c.id] = supply
+    if skipped:
+        ctx.errors.append(f"filter: CJ failed {CJ_BREAKER} times in a row, so it was not asked again in this "
+                          f"stage; {skipped} candidate(s) marked '{CJ_UNAVAILABLE}'")
     return saved
 
 
-async def _supply(ctx: Ctx, c: Candidate, results: dict[str, list[SupplierOffer] | None]) -> Supply:
+async def _cj_search(ctx: Ctx, c: Candidate, text: str, calls: _CJCalls) -> list[SupplierOffer] | None:
+    """CJ offers for one search text, asked once per process; None when the search failed."""
+    if text not in calls.results:
+        try:
+            calls.results[text] = list(await ctx.cj.search(text, page=1, size=CJ_RESULTS))
+            calls.answered()
+        except SourceError as e:
+            calls.failed()
+            ctx.errors.append(f"filter: CJ search for {c.name!r} failed: {e}")
+            calls.results[text] = None
+    return calls.results[text]
+
+
+async def _supply(ctx: Ctx, c: Candidate, calls: _CJCalls) -> Supply:
     if ctx.cj is None:
         return Supply(id=c.id, failed=True)
-    query = _cj_query(c)
-    if query not in results:
-        try:
-            results[query] = list(await ctx.cj.search(query, page=1, size=CJ_RESULTS))
-        except SourceError as e:
-            ctx.errors.append(f"filter: CJ search for {c.name!r} failed: {e}")
-            results[query] = None
-    offers = results[query]
-    if offers is None:
-        return Supply(id=c.id, failed=True)
+    offers: list[SupplierOffer] = []
+    for text in _cj_queries(c):  # the name, then the first two keywords if the name finds nothing
+        found = await _cj_search(ctx, c, text, calls)
+        if found is None:
+            return Supply(id=c.id, failed=True)
+        if found:
+            offers = found
+            break
     offer = _best_offer(c, offers) if offers else None
     if offer is None:
         return Supply(id=c.id)
@@ -682,7 +742,9 @@ async def _supply(ctx: Ctx, c: Candidate, results: dict[str, list[SupplierOffer]
     for country in COUNTRIES:
         try:
             freight[country] = await ctx.cj.freight(offer.cj_vid, country, stock=offer.stock_by_country)
+            calls.answered()
         except SourceError as e:
+            calls.failed()
             ctx.errors.append(f"filter: CJ freight for {c.name!r} to {country} failed: {e}")
             freight[country] = None
     return Supply(id=c.id, offer=offer, freight=freight)
@@ -712,6 +774,8 @@ async def _filter(ctx: Ctx, candidates: list[Candidate], look: _Lookups) -> list
             screened.append(it)
             if country == "BR" and not rate_ok:
                 it.reason = NO_RATE
+            elif supply.skipped:
+                it.reason = CJ_UNAVAILABLE
             elif supply.offer is None and not supply.failed:
                 it.reason = NO_SUPPLIER
             else:
