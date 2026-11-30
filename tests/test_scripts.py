@@ -6,17 +6,24 @@ that change tasks with stubs that fail. They skip when a task named ProductResea
 already exists, and they check afterwards that no task was created. They also skip when
 ANTHROPIC_API_KEY is set for the Windows user or the machine, because the scripts refuse to
 run then by design.
+
+The tests that start two runs at once keep the first one waiting in a fake uv until the test
+creates a release file. The release file is always created at the end, and a run that still
+does not end is killed.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
-from datetime import date
+import time
+from datetime import date, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -80,14 +87,22 @@ GUARD = (
 )
 
 
-def _run_script(script: Path, *switches: str, env: dict[str, str], cwd: Path) -> tuple[int, str]:
-    """Run a script with -ExecutionPolicy Bypass, as the README does, behind GUARD."""
+def _script_call(script: Path, *switches: str, env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """The powershell.exe arguments and environment that run a script behind GUARD, with
+    -ExecutionPolicy Bypass as the README does."""
     env = dict(
         env,
         PRA_TEST_SCRIPT=str(script),
         PRA_TEST_SWITCHES=",".join(s.lstrip("-") for s in switches),
     )
-    proc = _powershell(["-ExecutionPolicy", "Bypass", "-Command", GUARD], env=env, cwd=cwd)
+    return [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", GUARD], env
+
+
+def _run_script(script: Path, *switches: str, env: dict[str, str], cwd: Path) -> tuple[int, str]:
+    args, env = _script_call(script, *switches, env=env)
+    proc = subprocess.run(
+        args, capture_output=True, stdin=subprocess.DEVNULL, env=env, cwd=cwd, timeout=180,
+    )
     return proc.returncode, _decode(proc.stdout) + _decode(proc.stderr)
 
 
@@ -227,9 +242,11 @@ def test_register_script_holds_the_schedule_rules():
         "missed run": r"-StartWhenAvailable\b",
         "one copy at a time": r"-MultipleInstances\s+IgnoreNew\b",
         # Task Scheduler's restart-on-failure acts only when a task cannot start, so the
-        # retries come from the Sunday start repeating every 5 hours.
+        # retries come from the Sunday start repeating every 5 hours. The repeats last as long
+        # as a paused run can be resumed (3 days), so a start after a missed Sunday is retried
+        # too; the command itself allows 5 starts a week.
         "repeat every 5 hours": r"-RepetitionInterval\s+\(New-TimeSpan\s+-Hours\s+5\)",
-        "repeat 4 more times": r"-RepetitionDuration\s+\(New-TimeSpan\s+-Hours\s+21\)",
+        "repeat for 3 days": r"-RepetitionDuration\s+\(New-TimeSpan\s+-Days\s+3\)",
         "repeats never stop a run": r"\.StopAtDurationEnd\s*=\s*\$false",
         "Interactive": r"-LogonType\s+Interactive\b",
         "ANTHROPIC_API_KEY": r"ANTHROPIC_API_KEY",
@@ -258,13 +275,15 @@ def test_register_dry_run_prints_the_command_line(register_dry_run):
     logs = ROOT / "data" / "logs"
     assert re.match(r'"[^"]*\\cmd\.exe" /d /v:on /s /c "', line, re.IGNORECASE), line
     assert f'"{register_dry_run["uv"]}" run pra run >> "{logs}\\run-!PRA_DAY!.log" 2>&1' in line, line
-    assert f'"{logs}\\run-!PRA_DAY!.done"' in line, line
-    assert "Get-Date -Format yyyyMMdd" in line, line
+    for note in ("done", "failed", "starts"):
+        assert f'"{logs}\\week-!PRA_WEEK!.{note}"' in line, note
+    assert f'9>> "{logs}\\run.lock"' in line, line
+    assert "Get-Date -Date $t -Format yyyyMMdd" in line, line
     assert line.endswith('exit !PRA_RC!"'), line
     assert re.search(r"^Start in:\s+" + re.escape(str(ROOT)) + r"\s*$", out, re.MULTILINE), out
     for value in (
         "LogonType=Interactive", "DaysOfWeek=Sunday", "WeeksInterval=1", "T02:00:00",
-        "RepetitionInterval=PT5H", "RepetitionDuration=PT21H", "StopAtDurationEnd=False",
+        "RepetitionInterval=PT5H", "RepetitionDuration=P3D", "StopAtDurationEnd=False",
         "RestartCount=4", "RestartInterval=PT5H", "ExecutionTimeLimit=PT6H",
         "StartWhenAvailable=True", "MultipleInstances=IgnoreNew",
     ):
@@ -321,19 +340,31 @@ def test_unregister_dry_run_changes_nothing(no_real_task, fake_uv, tmp_path):
 
 # --- the command itself, run in a throwaway copy of the project ---------------------------
 
+# A stand-in for uv. It prints a line to stdout and stderr, writes FAKE_UV_STARTED (when set)
+# once it runs, waits while FAKE_UV_RELEASE (when set) does not exist, and exits with
+# FAKE_UV_EXIT. It is a batch file, so it runs inside the cmd.exe that holds the run lock.
 FAKE_UV_SCRIPT = "\r\n".join([
     "@echo off",
     "echo fake uv args: %*",
     'echo fake uv cwd: "%CD%"',
     "echo fake uv stderr line 1>&2",
+    'if defined FAKE_UV_STARTED echo started> "%FAKE_UV_STARTED%"',
+    ":wait",
+    'if defined FAKE_UV_RELEASE if not exist "%FAKE_UV_RELEASE%" (ping -n 2 127.0.0.1 >nul & goto wait)',
     "exit /b %FAKE_UV_EXIT%",
 ]) + "\r\n"
+
+UV_RAN = "fake uv args: run pra run"
+SKIP_DONE = "Skipped: this week has a finished run."
+SKIP_FAILED = "Skipped: this week has a failed run."
+SKIP_STARTS = "Skipped: the run was started 5 times this week."
+SKIP_BUSY = "Skipped: another run is going."
 
 
 @pytest.fixture
 def sandbox_project(no_real_task, no_api_key_outside_process, tmp_path):
     """The two scripts in a project folder whose path has spaces, brackets and an ampersand,
-    with a fake uv that prints a line to stdout and stderr and exits with FAKE_UV_EXIT."""
+    with the fake uv (FAKE_UV_SCRIPT) first on PATH."""
     project = tmp_path / "proj (x) & y"
     (project / "scripts").mkdir(parents=True)
     for script in SCRIPTS:
@@ -347,10 +378,51 @@ def sandbox_project(no_real_task, no_api_key_outside_process, tmp_path):
     return project, env
 
 
-def _today_files(project: Path) -> tuple[Path, Path]:
+def _week_key(day: date) -> str:
+    """yyyyMMdd of the Sunday that starts the week of `day`, as the command names its notes."""
+    return f"{day - timedelta(days=(day.weekday() + 1) % 7):%Y%m%d}"
+
+
+def test_week_key_is_the_sunday_of_the_week():
+    assert _week_key(date(2026, 11, 29)) == "20261129"  # a Sunday
+    assert _week_key(date(2026, 11, 30)) == "20261129"  # Monday
+    assert _week_key(date(2026, 12, 5)) == "20261129"  # Saturday
+    assert _week_key(date(2026, 12, 6)) == "20261206"  # the next Sunday
+
+
+class RunFiles(NamedTuple):
+    log: Path      # one per day: data\logs\run-<day>.log
+    done: Path     # one per week, named after its Sunday: data\logs\week-<Sunday>.done
+    failed: Path
+    starts: Path
+
+
+def _run_files(project: Path) -> RunFiles:
     logs = project / "data" / "logs"
-    day = f"{date.today():%Y%m%d}"
-    return logs / f"run-{day}.log", logs / f"run-{day}.done"
+    today = date.today()
+    week = _week_key(today)
+    return RunFiles(
+        log=logs / f"run-{today:%Y%m%d}.log",
+        done=logs / f"week-{week}.done",
+        failed=logs / f"week-{week}.failed",
+        starts=logs / f"week-{week}.starts",
+    )
+
+
+def _log_text(files: RunFiles) -> str:
+    return files.log.read_text(encoding="utf-8", errors="replace") if files.log.exists() else ""
+
+
+def _starts(files: RunFiles) -> int | None:
+    return int(files.starts.read_text(encoding="ascii").strip()) if files.starts.exists() else None
+
+
+def _write_note(path: Path, text: str, *, days_ago: int = 0) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="ascii")
+    if days_ago:
+        when = time.time() - days_ago * 86400
+        os.utime(path, (when, when))
 
 
 def _scheduled_command(project: Path, env: dict[str, str], cwd: Path) -> str:
@@ -359,45 +431,206 @@ def _scheduled_command(project: Path, env: dict[str, str], cwd: Path) -> str:
     return _command_line(out)
 
 
-def _start_like_task_scheduler(command: str, project: Path, env: dict[str, str]) -> int:
+def _start_like_task_scheduler(command: str, project: Path, env: dict[str, str]) -> tuple[int, str]:
     # Task Scheduler starts cmd.exe with exactly this command line, in the project folder.
-    proc = subprocess.run(command, cwd=project, env=env, capture_output=True, timeout=120)
-    return proc.returncode
+    proc = subprocess.run(
+        command, cwd=project, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120,
+    )
+    return proc.returncode, _decode(proc.stdout) + _decode(proc.stderr)
+
+
+def _waiting_uv(env: dict[str, str], tmp_path: Path) -> tuple[Path, Path]:
+    """Make the fake uv signal when it runs and wait for a release file."""
+    started, release = tmp_path / "uv-started", tmp_path / "uv-release"
+    env.update(FAKE_UV_STARTED=str(started), FAKE_UV_RELEASE=str(release))
+    return started, release
+
+
+@contextlib.contextmanager
+def _first_run(args, *, cwd: Path, env: dict[str, str], started: Path, release: Path):
+    """Start a run in the background and yield it once the fake uv is running; at the end let
+    it finish (or kill it) and leave its exit code in .returncode and its output in .output."""
+    proc = subprocess.Popen(
+        args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    proc.output = ""
+    try:
+        deadline = time.monotonic() + 120
+        while not started.exists():
+            if proc.poll() is not None:
+                pytest.fail("the first run ended before uv started: " + _decode(proc.stdout.read()))
+            if time.monotonic() > deadline:
+                pytest.fail("the first run did not reach uv within 120 s")
+            time.sleep(0.2)
+        yield proc
+    finally:
+        release.touch()
+        try:
+            raw, _ = proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            raw, _ = proc.communicate(timeout=60)
+        proc.output = _decode(raw or b"")
 
 
 @needs_powershell
-@pytest.mark.parametrize("exit_code", [75, 1], ids=["paused", "failed"])
-def test_scheduled_command_keeps_the_exit_code_and_runs_again_on_the_next_start(
-    sandbox_project, tmp_path, exit_code
-):
+def test_scheduled_command_resumes_a_paused_run_on_the_next_start(sandbox_project, tmp_path):
     project, env = sandbox_project
-    env["FAKE_UV_EXIT"] = str(exit_code)
+    env["FAKE_UV_EXIT"] = "75"
     command = _scheduled_command(project, env, tmp_path)
-    assert _start_like_task_scheduler(command, project, env) == exit_code
-    assert _start_like_task_scheduler(command, project, env) == exit_code  # the 5-hour repeat
-    log, done = _today_files(project)
-    assert sorted(p.name for p in log.parent.iterdir()) == [log.name]
-    assert not done.exists()
-    text = log.read_text(encoding="utf-8", errors="replace")
-    assert text.count("fake uv args: run pra run") == 2
+    assert _start_like_task_scheduler(command, project, env)[0] == 75
+    assert _start_like_task_scheduler(command, project, env)[0] == 75  # the 5-hour repeat
+    files = _run_files(project)
+    assert sorted(p.name for p in files.log.parent.iterdir()) == sorted(
+        [files.log.name, files.starts.name, "run.lock"]
+    )
+    assert _starts(files) == 2
+    text = _log_text(files)
+    assert text.count(UV_RAN) == 2
     assert text.count("fake uv stderr line") == 2
-    assert text.count(f"Run ended with exit code {exit_code}.") == 2
+    assert text.count("Run ended with exit code 75.") == 2
     assert f'fake uv cwd: "{project}"' in text
     assert not _task_exists()
 
 
 @needs_powershell
-def test_scheduled_command_skips_once_the_day_has_a_finished_run(sandbox_project, tmp_path):
+@pytest.mark.parametrize("exit_code", [1, 2], ids=["failed", "other-error"])
+def test_scheduled_command_does_not_start_a_failed_run_again(sandbox_project, tmp_path, exit_code):
+    # Review finding: the pipeline resumes only a paused run. A start after a failure would be a
+    # fresh full run, spending plan usage and YouTube quota again, so the task does not retry it.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = str(exit_code)
+    command = _scheduled_command(project, env, tmp_path)
+    assert _start_like_task_scheduler(command, project, env)[0] == exit_code
+    files = _run_files(project)
+    assert files.failed.exists()
+    env["FAKE_UV_EXIT"] = "0"
+    # The 5-hour repeat does nothing and keeps the failure visible as the last run result.
+    assert _start_like_task_scheduler(command, project, env)[0] == 1
+    text = _log_text(files)
+    assert text.count(UV_RAN) == 1
+    assert text.count(SKIP_FAILED) == 1
+    assert not files.done.exists()
+    assert _starts(files) == 1
+
+
+@needs_powershell
+def test_scheduled_command_skips_for_the_rest_of_the_week_once_a_run_finished(sandbox_project, tmp_path):
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = "0"
     command = _scheduled_command(project, env, tmp_path)
-    assert _start_like_task_scheduler(command, project, env) == 0
-    log, done = _today_files(project)
-    assert done.exists()
-    assert _start_like_task_scheduler(command, project, env) == 0  # the 5-hour repeat
-    text = log.read_text(encoding="utf-8", errors="replace")
-    assert text.count("fake uv args: run pra run") == 1
-    assert text.count("Skipped: a run already finished today.") == 1
+    assert _start_like_task_scheduler(command, project, env)[0] == 0
+    files = _run_files(project)
+    assert files.done.exists()
+    assert _start_like_task_scheduler(command, project, env)[0] == 0  # a later repeat
+    text = _log_text(files)
+    assert text.count(UV_RAN) == 1
+    assert text.count(SKIP_DONE) == 1
+
+
+@needs_powershell
+def test_scheduled_command_skips_when_the_run_finished_on_an_earlier_day_of_the_week(
+    sandbox_project, tmp_path
+):
+    # Review finding: the repeats go on for 3 days, so the finished-run note belongs to the
+    # week (named after its Sunday), not to the day the run finished.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "0"
+    command = _scheduled_command(project, env, tmp_path)
+    files = _run_files(project)
+    _write_note(files.done, "done\r\n", days_ago=1)
+    assert _start_like_task_scheduler(command, project, env)[0] == 0
+    text = _log_text(files)
+    assert UV_RAN not in text
+    assert SKIP_DONE in text
+
+
+@needs_powershell
+def test_scheduled_command_stops_after_five_starts_in_a_week(sandbox_project, tmp_path):
+    # Spec section 12: up to 4 retries. With repeats for 3 days the command counts the starts.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "75"
+    command = _scheduled_command(project, env, tmp_path)
+    files = _run_files(project)
+    _write_note(files.starts, "4\r\n")
+    assert _start_like_task_scheduler(command, project, env)[0] == 75  # the 5th start still runs
+    assert _starts(files) == 5
+    assert _start_like_task_scheduler(command, project, env)[0] == 75  # the run is still paused
+    text = _log_text(files)
+    assert text.count(UV_RAN) == 1
+    assert text.count(SKIP_STARTS) == 1
+    assert _starts(files) == 5
+
+
+@needs_powershell
+def test_a_second_start_does_nothing_while_a_run_is_going(sandbox_project, tmp_path):
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "0"
+    started, release = _waiting_uv(env, tmp_path)
+    command = _scheduled_command(project, env, tmp_path)
+    files = _run_files(project)
+    with _first_run(command, cwd=project, env=env, started=started, release=release) as first:
+        code, out = _start_like_task_scheduler(command, project, env)
+        assert code == 75, out
+        assert SKIP_BUSY in out
+        assert _starts(files) == 1
+    assert first.returncode == 0, first.output
+    assert _log_text(files).count(UV_RAN) == 1
+    assert files.done.exists()
+    assert not files.failed.exists()
+
+
+@needs_powershell
+def test_scheduled_start_does_nothing_while_run_now_is_running(sandbox_project, tmp_path):
+    # Review finding: after a missed Sunday the owner may start run_now.ps1, and minutes later
+    # Task Scheduler starts the missed run. The second start must not run at the same time.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "0"
+    started, release = _waiting_uv(env, tmp_path)
+    command = _scheduled_command(project, env, tmp_path)
+    args, run_now_env = _script_call(project / "scripts" / RUN_NOW.name, "-NoPause", env=env)
+    files = _run_files(project)
+    with _first_run(args, cwd=tmp_path, env=run_now_env, started=started, release=release) as manual:
+        code, out = _start_like_task_scheduler(command, project, env)
+        assert code == 75, out
+        assert SKIP_BUSY in out
+    assert manual.returncode == 0, manual.output
+    assert _log_text(files).count(UV_RAN) == 1
+    assert files.done.exists()
+    assert not _task_exists()
+
+
+@needs_powershell
+def test_scheduled_command_says_so_when_the_log_folder_cannot_be_made(sandbox_project, tmp_path):
+    # Without data\logs the run lock cannot be opened either; that must not read as a busy lock.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "0"
+    command = _scheduled_command(project, env, tmp_path)
+    (project / "data").mkdir()
+    (project / "data" / "logs").write_text("a file where the folder should be", encoding="ascii")
+    code, out = _start_like_task_scheduler(command, project, env)
+    assert code == 1, out
+    assert "Could not create the folder" in out
+    assert SKIP_BUSY not in out
+    assert UV_RAN not in out
+
+
+@needs_powershell
+def test_run_now_refuses_while_a_run_is_going(sandbox_project, tmp_path):
+    # The weekly task is not registered here, so only the run lock can show the running run.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "0"
+    started, release = _waiting_uv(env, tmp_path)
+    command = _scheduled_command(project, env, tmp_path)
+    files = _run_files(project)
+    with _first_run(command, cwd=project, env=env, started=started, release=release) as first:
+        code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
+        assert code == 1, out
+        assert "A run is going right now" in out
+        assert _starts(files) == 1
+    assert first.returncode == 0, first.output
+    assert _log_text(files).count(UV_RAN) == 1
 
 
 @needs_powershell
@@ -407,9 +640,29 @@ def test_run_now_runs_the_command_and_passes_on_the_exit_code(sandbox_project, t
     code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
     assert code == 75, out
     assert "usage limit" in out.lower()
-    log, done = _today_files(project)
-    assert "fake uv args: run pra run" in log.read_text(encoding="utf-8", errors="replace")
-    assert not done.exists()
+    files = _run_files(project)
+    assert UV_RAN in _log_text(files)
+    assert _starts(files) == 1
+    assert not files.done.exists()
+    assert not files.failed.exists()
+
+
+@needs_powershell
+def test_run_now_starts_a_failed_run_again_and_the_task_then_resumes_it(sandbox_project, tmp_path):
+    project, env = sandbox_project
+    command = _scheduled_command(project, env, tmp_path)
+    files = _run_files(project)
+    env["FAKE_UV_EXIT"] = "1"
+    assert _start_like_task_scheduler(command, project, env)[0] == 1
+    assert files.failed.exists()
+    env["FAKE_UV_EXIT"] = "75"
+    code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
+    assert code == 75, out
+    assert not files.failed.exists()
+    assert _starts(files) == 1  # a start by hand begins a new count of 5
+    assert _start_like_task_scheduler(command, project, env)[0] == 75  # the next repeat resumes
+    assert _log_text(files).count(UV_RAN) == 3
+    assert _starts(files) == 2
 
 
 @needs_powershell
@@ -421,10 +674,22 @@ def test_run_now_does_not_start_a_second_run_on_the_same_day(sandbox_project, tm
     assert code == 0, out
     code, out = _run_script(run_now, "-NoPause", env=env, cwd=tmp_path)
     assert code == 0, out
-    log, done = _today_files(project)
+    files = _run_files(project)
     assert "already finished today" in out
-    assert str(done) in out
-    assert log.read_text(encoding="utf-8", errors="replace").count("fake uv args: run pra run") == 1
+    assert str(files.done) in out
+    assert _log_text(files).count(UV_RAN) == 1
+
+
+@needs_powershell
+def test_run_now_runs_when_this_weeks_run_finished_on_an_earlier_day(sandbox_project, tmp_path):
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "0"
+    files = _run_files(project)
+    _write_note(files.done, "done\r\n", days_ago=2)
+    code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
+    assert code == 0, out
+    assert _log_text(files).count(UV_RAN) == 1
+    assert date.fromtimestamp(files.done.stat().st_mtime) == date.today()
 
 
 # --- README --------------------------------------------------------------------------------
@@ -458,6 +723,30 @@ def test_readme_names_the_commands_and_scripts():
         "ANTHROPIC_API_KEY", "75",
     ):
         assert needed in text, needed
+
+
+def test_readme_matches_the_retry_and_overlap_rules():
+    # Review findings: a failed run is not retried (a retry would start over), the retries
+    # last 3 days so a late first start is retried too, and two runs never overlap.
+    text = _readme()
+    for needed in (
+        "every 5 hours for 3 days",
+        "up to 4 times",
+        "failed (exit code 1) is not tried again by itself",
+        "The task does not try a failed run again",
+        "Two runs never go at the same time",
+        "If the PC was off on Sunday, you do not need this script",
+        "data\\logs\\week-<yyyyMMdd>.done",
+    ):
+        assert needed in text, needed
+    for wrong in (
+        "or failed (exit code 1) is tried again",
+        "On Sunday the task also tries again 5 hours later",
+        "Use this when the PC was off on Sunday",
+        "Do not start it on a Sunday before 22:00",
+        "If it has not finished by Sunday night",
+    ):
+        assert wrong not in text, wrong
 
 
 def test_readme_youtube_quota_matches_the_code():

@@ -3,16 +3,24 @@
 Runs the Product Research Agent now, by hand.
 
 .DESCRIPTION
-Use it when the PC was off on Sunday, or when you want a report now. It runs the same
-command as the weekly task that scripts\register_task.ps1 registers ("uv run pra run" in
-the project folder) and appends to the same log, data\logs\run-<yyyyMMdd>.log. The window
-stays open until the run ends, which can take a long time.
+Use it when you want a report now, or to start a run again that failed or that is still
+paused after the weekly task's retries. After a missed Sunday it is not needed: the weekly
+task that scripts\register_task.ps1 registers starts the run by itself soon after you sign in.
+
+It runs the same command as the weekly task ("uv run pra run" in the project folder) and
+appends to the same log, data\logs\run-<yyyyMMdd>.log. The window stays open until the run
+ends, which can take a long time.
 
 The script ends with the run's exit code: 0 done, 75 paused at the Claude plan usage limit
-(run it again after the limit resets; the run resumes from its last finished stage),
-1 failed (read the log).
+(the run resumes from its last finished stage at the next start), 1 failed (read the log).
 
-It refuses to run while ANTHROPIC_API_KEY is set, or while the weekly task is running.
+Before it starts the run, it removes this week's notes (data\logs\week-<yyyyMMdd>.done,
+.failed and .starts, named after the week's Sunday). The weekly task then treats the run as
+new: if it pauses, the task tries again 5 hours later, up to 4 times, until Tuesday night.
+
+It refuses to run while ANTHROPIC_API_KEY is set, while another run is going (the weekly
+task, or this script in another window), and on a day when a run already finished (a second
+run on one day would use the YouTube quota twice).
 
 To start it: right-click this file and choose "Run with PowerShell", or type
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_now.ps1
@@ -72,6 +80,19 @@ function Get-ApiKeyScope {
     return $found
 }
 
+function Test-RunGoing([string]$LockPath) {
+    # A running command holds the lock file open, and cmd.exe shares it with readers only, so
+    # opening it for writing fails while a run is going.
+    if (-not [IO.File]::Exists($LockPath)) { return $false }
+    try {
+        $stream = [IO.File]::Open($LockPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        $stream.Close()
+        return $false
+    } catch [IO.IOException] {
+        return $true
+    }
+}
+
 # --- checks ------------------------------------------------------------------------------------
 
 $keyScopes = @(Get-ApiKeyScope)
@@ -106,19 +127,38 @@ foreach ($path in @($ProjectDir, $UvPath, $PowerShellExe)) {
 # --- the command (see register_task.ps1 for what each part does) -----------------------------
 
 $log = '{0}\run-!PRA_DAY!.log' -f $LogDir
-$done = '{0}\run-!PRA_DAY!.done' -f $LogDir
-$parts = @(
-    'set "PYTHONIOENCODING=utf-8"',
-    'set "PYTHONUNBUFFERED=1"',
-    'set "PRA_DAY=nodate"',
-    ('(for /f "delims=" %d in (''"{0}" -NoProfile -NonInteractive -Command Get-Date -Format yyyyMMdd'') do @set "PRA_DAY=%d")' -f $PowerShellExe),
-    ('(if not exist "{0}\" mkdir "{0}")' -f $LogDir),
-    ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: a run already finished today.>> "{1}" & exit 0))' -f $done, $log),
-    ('echo [!DATE! !TIME!] Run started.>> "{0}"' -f $log),
+$done = '{0}\week-!PRA_WEEK!.done' -f $LogDir
+$failed = '{0}\week-!PRA_WEEK!.failed' -f $LogDir
+$starts = '{0}\week-!PRA_WEEK!.starts' -f $LogDir
+$lock = '{0}\run.lock' -f $LogDir
+$dates = '$t ^= [DateTime]::Today^; $n ^= -[int]$t.DayOfWeek^; $ts ^= New-TimeSpan -Days $n^; $s ^= $t + $ts^; $a ^= Get-Date -Date $t -Format yyyyMMdd^; $b ^= Get-Date -Date $s -Format yyyyMMdd^; $a + [char]32 + $b'
+$locked = @(
+    'set "PRA_LOCKED=1"',
+    ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: this week has a finished run.>> "{1}" & exit 0))' -f $done, $log),
+    ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: this week has a failed run. Read the log of that day, then start scripts\run_now.ps1.>> "{1}" & exit 1))' -f $failed, $log),
+    'set "PRA_STARTS=0"',
+    ('(if exist "{0}" set /p PRA_STARTS=<"{0}")' -f $starts),
+    ('(if !PRA_STARTS! geq 5 (echo [!DATE! !TIME!] Skipped: the run was started 5 times this week. Start scripts\run_now.ps1 after the plan usage limit resets.>> "{0}" & exit 75))' -f $log),
+    'set /a "PRA_STARTS+=1" >nul',
+    ('(>"{0}" echo !PRA_STARTS!)' -f $starts),
+    ('echo [!DATE! !TIME!] Run started, start !PRA_STARTS! of 5 this week.>> "{0}"' -f $log),
     ('"{0}" run pra run >> "{1}" 2>&1' -f $UvPath, $log),
     'set "PRA_RC=!ERRORLEVEL!"',
     ('echo [!DATE! !TIME!] Run ended with exit code !PRA_RC!.>> "{0}"' -f $log),
     ('(if !PRA_RC! equ 0 (echo done> "{0}"))' -f $done),
+    ('(if !PRA_RC! neq 0 if !PRA_RC! neq 75 (echo failed> "{0}"))' -f $failed)
+)
+$parts = @(
+    'set "PYTHONIOENCODING=utf-8"',
+    'set "PYTHONUNBUFFERED=1"',
+    'set "PRA_DAY=nodate"',
+    'set "PRA_WEEK=nodate"',
+    'set "PRA_LOCKED="',
+    ('(for /f "tokens=1,2" %d in (''"{0}" -NoProfile -NonInteractive -Command {1}'') do @(set "PRA_DAY=%d" & set "PRA_WEEK=%e"))' -f $PowerShellExe, $dates),
+    ('(if not exist "{0}\" mkdir "{0}")' -f $LogDir),
+    ('(if not exist "{0}\" (echo [!DATE! !TIME!] Could not create the folder "{0}". Nothing was started. & exit 1))' -f $LogDir),
+    ('(({0}) 9>> "{1}")' -f ($locked -join ' & '), $lock),
+    ('(if not defined PRA_LOCKED ((echo [!DATE! !TIME!] Skipped: another run is going.>> "{0}") 2>nul & echo Skipped: another run is going. Nothing was started. & exit 75))' -f $log),
     'exit !PRA_RC!'
 )
 $Arguments = '/d /v:on /s /c "' + ($parts -join ' & ') + '"'
@@ -136,20 +176,42 @@ $scheduled = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction Si
 if ($scheduled -and "$($scheduled.State)" -eq 'Running') {
     Stop-Script "The weekly task $TaskName is running right now. Wait until it ends, then try again."
 }
+# The command checks the lock again when it starts; this check only gives a clearer message.
+if (Test-RunGoing (Join-Path $LogDir 'run.lock')) {
+    Stop-Script 'A run is going right now, started by the weekly task or by this script in another window. Nothing was started. Wait until it ends, then try again.'
+}
+
+# --- this week's notes (the names the command uses) -------------------------------------------
+
+$today = [DateTime]::Today
+$sunday = $today.AddDays(-[int]$today.DayOfWeek)
+$todayLog = Join-Path $LogDir ('run-{0}.log' -f (Get-Date -Date $today -Format yyyyMMdd))
+$weekNote = Join-Path $LogDir ('week-{0}' -f (Get-Date -Date $sunday -Format yyyyMMdd))
+$weekDone = "$weekNote.done"
+$weekFailed = "$weekNote.failed"
+$weekStarts = "$weekNote.starts"
+if (Test-Path -LiteralPath $weekDone) {
+    $finished = (Get-Item -LiteralPath $weekDone).LastWriteTime
+    if ($finished.Date -eq $today) {
+        # The command would skip anyway; say why instead of reporting a silent success.
+        Write-Host "A run already finished today, so nothing was run. Its log: $todayLog" -ForegroundColor Yellow
+        Write-Host 'A second run on the same day would use the YouTube quota twice.'
+        Write-Host "To run again anyway, delete $weekDone and start this script again."
+        Wait-ForEnter
+        exit 0
+    }
+    Write-Host "This week's run finished on $($finished.ToString('yyyy-MM-dd')). This starts a new run."
+}
+if (Test-Path -LiteralPath $weekFailed) {
+    Write-Host "This week's run failed earlier. This starts it again; the run begins from the start."
+}
+# A start by hand begins the week's notes again: no finished or failed run, and a new count
+# of 5 starts, so the weekly task can retry this run if it pauses.
+foreach ($note in @($weekDone, $weekFailed, $weekStarts)) {
+    if (Test-Path -LiteralPath $note) { Remove-Item -LiteralPath $note -Force }
+}
 
 # --- run -------------------------------------------------------------------------------------
-
-$today = Get-Date -Format yyyyMMdd
-$todayLog = Join-Path $LogDir "run-$today.log"
-$todayDone = Join-Path $LogDir "run-$today.done"
-if (Test-Path -LiteralPath $todayDone) {
-    # The command would skip anyway; say why instead of reporting a silent success.
-    Write-Host "A run already finished today, so nothing was run. Its log: $todayLog" -ForegroundColor Yellow
-    Write-Host 'A second run on the same day would use the YouTube quota twice.'
-    Write-Host "To run again anyway, delete $todayDone and start this script again."
-    Wait-ForEnter
-    exit 0
-}
 
 $started = Get-Date
 Write-Host 'Running the Product Research Agent now. Leave this window open until it ends; that can take a long time.'
@@ -174,12 +236,15 @@ if ($code -eq 0) {
     if ($report) { Write-Host "Report: $($report.FullName)" }
 } elseif ($code -eq 75) {
     Write-Host 'Paused (exit code 75): the Claude plan usage limit was reached. The progress is saved.' -ForegroundColor Yellow
-    Write-Host 'Run this script again after the limit resets. The run goes on from where it stopped, for up to 3 days.'
+    Write-Host 'The weekly task tries again 5 hours later, until Tuesday night, or run this script again after the limit resets.'
+    Write-Host 'The run goes on from where it stopped, for up to 3 days after it first started.'
 } else {
     Write-Host "The run failed (exit code $code). The end of the log:" -ForegroundColor Red
     if (Test-Path -LiteralPath $todayLog) {
         foreach ($line in @(Get-Content -LiteralPath $todayLog -Tail 20 -Encoding UTF8)) { Write-Host $line }
     }
+    Write-Host 'The weekly task does not start a failed run again. Fix the cause, then run this script again.'
+    Write-Host 'See Troubleshooting in README.md.'
 }
 Wait-ForEnter
 exit $code

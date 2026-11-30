@@ -85,16 +85,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
 What the script sets up in Windows Task Scheduler (Agendador de Tarefas):
 
 - A task named `ProductResearchAgent`, for your Windows user.
-- It runs every Sunday at 02:00.
+- It starts every Sunday at 02:00. Then it starts again every 5 hours for 3 days, until Tuesday night. These later starts are retries.
 - It runs only while you are signed in to Windows. The PC must be on. A locked screen is fine.
-- If the PC was off or asleep at that time, Windows starts the run as soon as it can after you turn the PC on and sign in.
-- On Sunday the task also starts at 07:00, 12:00, 17:00 and 22:00. Such a start does nothing when that day's run already finished. So a run that paused at the plan usage limit (exit code 75) or failed (exit code 1) is tried again 5 hours later, up to 4 times. A paused run goes on from where it stopped.
-- A run is stopped after 6 hours. A second copy never starts while one is running.
+- If the PC was off or asleep at a start time, Windows starts the run as soon as it can after you turn the PC on and sign in.
+- A start does nothing when this week's run already finished, when it failed, when the run already started 5 times this week, or when a run is going.
+- A run that paused at the plan usage limit (exit code 75) is tried again 5 hours later, up to 4 times. It goes on from where it stopped. This also works when the first start of the week came late, for example on Monday because the PC was off on Sunday.
+- A run that failed (exit code 1) is not tried again by itself. A new start would begin the whole run again and use your plan usage and the YouTube quota a second time. See [Troubleshooting](#troubleshooting).
+- A run is stopped after 6 hours. Two runs never go at the same time, even when you also start one by hand.
 - It also runs on battery power.
 - While a run is going, a black command window is open on your screen. Leave it open: closing it stops the run. A start that has nothing to do opens it for a second.
-- Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, for example `data\logs\run-20261206.log`. A finished run also leaves `data\logs\run-<yyyyMMdd>.done`, which tells the later starts that day to do nothing.
+- Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, one file per day, for example `data\logs\run-20261206.log`.
+- The task keeps short notes on each week in `data\logs`, named after the Sunday of that week: `data\logs\week-<yyyyMMdd>.done` when the run finished, `.failed` when it failed, and `.starts` with the number of starts.
 
-To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log.
+To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log. If this week's run already finished or failed, the start does nothing, and the log says "Skipped".
 
 Run the script again after you move the project folder or reinstall uv. It replaces the old task.
 
@@ -106,17 +109,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 
 
 ### Run it now, by hand
 
-Use this when the PC was off on Sunday, or when you want a report now. Right-click `scripts\run_now.ps1` and choose **Run with PowerShell** (Executar com o PowerShell). Or type:
+Use this when you want a report now, or to start a run again after it failed. Right-click `scripts\run_now.ps1` and choose **Run with PowerShell** (Executar com o PowerShell). Or type:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_now.ps1
 ```
 
+If the PC was off on Sunday, you do not need this script. The weekly task starts the run by itself soon after you turn the PC on and sign in. Wait about 15 minutes, then look in the log. Use this script only if the log shows that no run started.
+
 It runs the same command as the weekly task and writes to the same log. Leave the window open until it says the run ended. A run can take a long time. At the end it shows the result and waits for Enter.
 
-It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that day's `data\logs\run-<yyyyMMdd>.done` file first. A run you start this way is not tried again by itself. If it pauses at the plan usage limit, start it again after the limit resets.
+Two runs never go at the same time. If a run is going, from the weekly task or from this script in another window, the script says so and starts nothing. In the same way, a start of the weekly task does nothing while your run is going.
 
-Do not start it on a Sunday before 22:00. The weekly task may still start then, and two runs at the same time waste your plan usage. It refuses to start while the weekly task is running.
+It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that week's `data\logs\week-<yyyyMMdd>.done` file first.
+
+Before it starts, it clears this week's notes. So if your run pauses at the plan usage limit, the weekly task tries again 5 hours later, until Tuesday night. You can also start this script again after the limit resets.
 
 ## API keys
 
@@ -260,11 +267,11 @@ categories = { home = "MLB1574", fitness = "MLB1276", electronics_accessory = "M
 
 Look first at the log, `data\logs\run-<yyyyMMdd>.log`. Then look at the task in Task Scheduler: Start menu > Task Scheduler (Agendador de Tarefas) > Task Scheduler Library > `ProductResearchAgent`. Its last run result shows the exit code: `0x0` is 0, `0x4B` is 75, and `0x1` is 1.
 
-The agent's exit codes: 0 means the run is done, 75 means it paused at the Claude plan usage limit, 1 means it failed.
+The agent's exit codes: 0 means the run is done, 75 means it paused at the Claude plan usage limit, 1 means it failed. A start that does nothing ends with 0 when this week's run finished, 1 when it failed, and 75 when the run is still paused or another run is going.
 
-- **Exit code 75 (plan usage limit).** The run saved its progress and stopped. On Sunday the task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If it has not finished by Sunday night, run `scripts\run_now.ps1` after the limit resets.
-- **Exit code 1 (failed).** Read the end of the log. On Sunday the task also tries again 5 hours later.
-- **Each start is in the log.** It shows a line when a run started, a line with its exit code when it ended, and "Skipped" for a later start on a day that already had a finished run.
+- **Exit code 75 (plan usage limit).** The run saved its progress and stopped. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. The retries go on until Tuesday night, so this also works when the first start of the week came late. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times this week", run `scripts\run_now.ps1` after the limit resets.
+- **Exit code 1 (failed).** Read the end of the log. The task does not try a failed run again, because a new start would begin the whole run again. Later starts that week only write "Skipped: this week has a failed run" in the log. Fix the cause, then run `scripts\run_now.ps1`. If the run failed at once, for example because a key was missing, you can start it again right away. If it ran for a while first, wait until the next day. It may have used YouTube's daily quota, and a second run on the same day would get no YouTube data, so no product could qualify for a list.
+- **Each start is in the log.** A run writes a line when it starts, with the number of the start this week, and a line with its exit code when it ends. A start that had nothing to do writes a line that begins with "Skipped" and says why. The one exception: a start while another run is writing that same log leaves no line.
 - **"Not logged in · Please run /login".** Claude Code is not signed in. Do setup step 3 again. This also happens when the run starts from a terminal inside the Claude desktop app. Use a normal PowerShell window.
 - **"ANTHROPIC_API_KEY is set".** Remove the variable, then open a new PowerShell window:
 
@@ -276,7 +283,7 @@ The agent's exit codes: 0 means the run is done, 75 means it paused at the Claud
 - **A key is missing.** Run `uv run pra check-keys`. Add the missing key to `.env`. Without `CJ_API_KEY` there are no supplier products. Without `YOUTUBE_API_KEY` no product can qualify for a list.
 - **YouTube says the daily quota is exceeded.** Wait until the next day. Do not start two runs on one day.
 - **Mercado Livre stops working after about 6 months.** The Mercado Livre sign-in has expired. It also expires after 4 months without use, or when you change your Mercado Livre password or the app's Secret Key. Run `uv run pra ml-auth` again.
-- **The PC was off on Sunday.** The run should start soon after you turn the PC on and sign in. If it does not, run `scripts\run_now.ps1`.
+- **The PC was off on Sunday.** The run should start by itself soon after you turn the PC on and sign in, and it gets the same retries. Wait about 15 minutes, then look in the log. If no run started, run `scripts\run_now.ps1`.
 - **"uv was not found".** Install uv (setup step 1), open a new PowerShell window, and run `scripts\register_task.ps1` again.
 - **You moved the project folder or reinstalled uv.** Run `scripts\register_task.ps1` again.
 
