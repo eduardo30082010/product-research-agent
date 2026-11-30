@@ -5,7 +5,6 @@ import pytest
 from pra.models import Economics, Freight, Research, ScoreBreakdown, Signals, SupplierOffer
 from pra.scoring import (
     assign_list,
-    youtube_capped,
     breakdown,
     competition_score,
     confidence,
@@ -199,36 +198,23 @@ def test_confidence_requires_price_source():
         confidence({"cj", "youtube", "stores"}, price_source=None)
 
 
-# --- review finding: YouTube counts stop at the 50-result cap ---
-# A count of 50 means "50 or more", so growth from capped counts is only a bound.
+# --- review finding I3: YouTube values are relevant videos per 90 days, not capped at 50 ---
+# sources/youtube.py scales a full result page to videos per 90 days, so a value can pass 50,
+# and growth is Q0 / max(mean(Q1..Q3), 1) for every value.
 
 THREE = ("cj", "youtube", "stores")
 
 
-def test_capped_counts_are_not_read_as_flat_growth():
-    # [50, 50, 50, 50]: growth is unknown, not 1.0, so it earns no growth points
-    assert demand_score(sig([50, 50, 50, 50])) == pytest.approx(6.0)
-    assert assign_list(sig([50, 50, 50, 50], providers=THREE), TODAY, price_source=CM) is None
-    # one fewer video in the oldest quarter does not make growth measurable
-    assert assign_list(sig([50, 50, 50, 49], providers=THREE), TODAY, price_source=CM) is None
-    assert demand_score(sig([50, 50, 50, 49])) == pytest.approx(6.0)
+def test_estimates_above_50_can_be_proven():
+    assert assign_list(sig([120, 80, 70, 60]), TODAY, price_source=CM) == "proven"  # 2 providers
+    # durable 4, growth 120 / 70 = 1.71 -> 6 + 4 * 0.86
+    assert demand_score(sig([120, 80, 70, 60])) == pytest.approx(6 + 4 * (120 / 70) / 2)
 
 
-def test_capped_newest_quarter_is_a_lower_bound():
-    # Q0 >= 50 against older quarters below the cap: growth is at least 50 / 20 = 2.5
+def test_values_of_50_are_measured_like_any_other():
+    # The removed cap rule read [50, 50, 50, 50] as "growth unmeasurable" and gave no growth points.
+    assert demand_score(sig([50, 50, 50, 50])) == pytest.approx(8.0)  # growth 1.0 -> 4 * 0.5
+    assert assign_list(sig([50, 50, 50, 50], providers=THREE), TODAY, price_source=CM) is None  # flat
+    assert assign_list(sig([50, 50, 50, 49], providers=THREE), TODAY, price_source=CM) == "proven"
+    assert assign_list(sig([45, 50, 10, 10], providers=THREE), TODAY, price_source=CM) == "proven"
     assert assign_list(sig([50, 30, 20, 10], providers=THREE), TODAY, price_source=CM) == "proven"
-    assert demand_score(sig([50, 30, 20, 10])) == pytest.approx(10.0)
-    # growth at least 50 / 49 > 1.0 is still proven growth
-    assert assign_list(sig([50, 49, 49, 49]), TODAY, price_source=CM) == "proven"
-
-
-def test_capped_older_quarter_with_lower_newest_is_not_rising():
-    # Q1 >= 50 and Q0 = 45: growth cannot be shown, so not proven
-    assert assign_list(sig([45, 50, 10, 10], providers=THREE), TODAY, price_source=CM) is None
-
-
-def test_youtube_capped_flag():
-    assert youtube_capped(sig([50, 50, 50, 50])) is True
-    assert youtube_capped(sig([5, 50, 3, 3])) is True
-    assert youtube_capped(sig([49, 49, 49, 49])) is False
-    assert youtube_capped(sig(None)) is False
