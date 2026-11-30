@@ -71,3 +71,15 @@ keyless call.
   The fetcher stops at an empty page, and also when a store ignores `page` and repeats page 1.
 - **To confirm in the Task 15 live run:** trends with the owner's token, the status of `search?q=`,
   and whether `sold_quantity` is present. Save one real reply per endpoint over the fixtures.
+
+## 2026-11-30: first live runs (Task 15)
+
+- Live run 1 (32 min, exit 0): 76 candidates, all 152 product-country pairs rejected as "missing data".
+  Root cause: live CJ `product/query` variants return `"inventories": null` (the documented sample has
+  them), so every offer had empty stock. `product/stock/queryByVid` works (`{'CN': 2007}`). Fix 4332d51:
+  the pipeline asks the stock lookup once for the offer it uses.
+- Live CJ also confirmed: `variantWeight` is in grams (130.0 -> 0.13 kg); freight quotes from CN to US
+  work; some products have no BR shipping option (freight cost None -> filtered).
+- Live YouTube (relevance-filtered, extrapolated past 50): "Resistance Loop Bands" [26, 68, 25, 31]
+  (steady, no recent growth), "Travel Cable Organizer Bag" [39, 36, 43, 18] (steady and rising).
+- Claude usage, run 1 (no deep dives): Haiku 4 calls, Sonnet 1 call (web leads, 5 searches).
