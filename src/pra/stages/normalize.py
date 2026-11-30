@@ -35,7 +35,9 @@ class ProductGroup(BaseModel):
 
 
 class GroupReply(BaseModel):
-    products: list[ProductGroup] = []
+    """`products` is required: a reply without it gets the repair call, not an empty grouping."""
+
+    products: list[ProductGroup]
 
 
 GROUP_RULES = """\
