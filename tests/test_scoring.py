@@ -84,6 +84,10 @@ def test_competition():
     assert competition_score(sig(store_count=25)) == 0.0
 
 
+def test_unknown_store_count_scores_no_competition_points():
+    assert competition_score(sig(store_count=None)) == 0.0
+
+
 def test_supplier_uses_ship_from_stock_then_total():
     r = Research(supplier_has_reviews=True)
     assert supplier_score(offer({"CN": 1500}), freight(7, "CN"), r) == pytest.approx(10.0)
