@@ -1,7 +1,9 @@
+import codecs
 from pathlib import Path
 
 import pytest
 
+from pra import config
 from pra.config import ConfigError, assert_plan_billing, load_settings
 
 
@@ -45,3 +47,53 @@ def test_api_key_guard(monkeypatch):
 def test_api_key_guard_passes_when_unset(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     assert_plan_billing()
+
+
+def test_guard_refuses_an_auth_token(monkeypatch):
+    # Claude Code sends ANTHROPIC_AUTH_TOKEN as a bearer token instead of the Pro sign-in.
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "token-for-tests")
+    with pytest.raises(ConfigError, match="ANTHROPIC_AUTH_TOKEN") as refused:
+        assert_plan_billing()
+    assert "token-for-tests" not in str(refused.value)
+
+
+@pytest.mark.parametrize("name", ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"])
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", " yes ", "on"])
+def test_guard_refuses_a_cloud_provider_switch(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError, match=name):
+        assert_plan_billing()
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "off"])
+def test_guard_ignores_a_cloud_provider_switch_that_is_off(monkeypatch, value):
+    for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+        monkeypatch.setenv(name, value)
+    assert_plan_billing()
+
+
+def test_guard_refuses_a_base_url_and_says_where_to_run(monkeypatch):
+    # A terminal inside the Claude desktop app passes its own ANTHROPIC_BASE_URL to the agent.
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/for-tests")
+    with pytest.raises(ConfigError, match="ANTHROPIC_BASE_URL") as refused:
+        assert_plan_billing()
+    message = str(refused.value)
+    assert "PowerShell" in message and "Task Scheduler" in message and "Claude desktop app" in message
+    assert "127.0.0.1" not in message
+
+
+def test_guard_names_every_variable_it_found(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+    with pytest.raises(ConfigError) as refused:
+        assert_plan_billing()
+    assert "ANTHROPIC_API_KEY" in str(refused.value) and "ANTHROPIC_BASE_URL" in str(refused.value)
+    assert config.billing_variables() == ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
+
+
+def test_settings_file_with_a_byte_order_mark(tmp_path):
+    # Notepad can save UTF-8 with a byte order mark; that must not fail every run.
+    p = tmp_path / "s.toml"
+    p.write_bytes(codecs.BOM_UTF8 + b"[costs]\nus_duty_rate = 0.25\n")
+    s = load_settings(p)
+    assert s.costs.us_duty_rate == 0.25

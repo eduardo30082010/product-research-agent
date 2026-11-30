@@ -103,9 +103,8 @@ def check_keys(env_path: Path | None = None, example_path: Path | None = None,
         print(f"{shown(token_path)}: not found (optional; run 'uv run pra ml-auth' to connect Mercado Livre)")
     try:
         assert_plan_billing()
-    except ConfigError:
-        print("WARNING: ANTHROPIC_API_KEY is set. It would bill the Claude API instead of your Pro plan, so "
-              "'pra run' refuses to start. Remove it from .env and from your Windows environment variables.")
+    except ConfigError as e:  # the message names each variable found, never its value
+        print(f"WARNING: {e} Until then, 'pra run' refuses to start, so that Claude calls stay on your Pro plan.")
     missing = [name for name in RUN_NEEDS if not _is_set(name)]
     if missing:
         print(f"Missing keys the run needs: {', '.join(missing)}. Add them to .env, then run "
