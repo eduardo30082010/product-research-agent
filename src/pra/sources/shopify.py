@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
+import idna  # the IDNA 2008 codec httpx itself uses (an httpx dependency), so both accept the same hosts
 
 # http.SourceError and http.get_json are looked up at call time, like http.sleep, so this module
 # stays in step with pra.http if a test reloads it (tests/test_http.py does).
@@ -65,28 +66,49 @@ async def fetch_catalog(client: httpx.AsyncClient, store_url: str, max_pages: in
 
 
 def store_origin(store_url: str) -> str:
-    """`scheme://host[:port]` of a store URL; a bare domain means https. Unsafe URLs raise SourceError.
+    """`scheme://host[:port]` of a store URL, host IDNA-encoded; a bare domain means https.
 
     Store URLs can come from web search, so only http(s) to a public host name or address is allowed.
+    Unsafe or malformed URLs (unbalanced brackets, a bad IDNA label or port, a character the HTTP
+    client refuses) raise SourceError, so one bad entry fails only that store.
     """
     raw = (store_url or "").strip()
     if not raw:
         raise http.SourceError("Shopify: empty store URL", source=SOURCE)
     if "://" not in raw:
         raw = "https://" + raw
-    parts = urlsplit(raw)
-    scheme = parts.scheme.lower()
     try:
-        host = (parts.hostname or "").lower()
+        parts = urlsplit(raw)
+        scheme = parts.scheme.lower()
+        host = _ascii_host((parts.hostname or "").lower())
         port = parts.port
-    except ValueError:
+    except (ValueError, UnicodeError):  # idna.IDNAError is a UnicodeError
         raise http.SourceError("Shopify: invalid store URL", source=SOURCE) from None
     if scheme not in ("http", "https") or not host:
         raise http.SourceError(f"Shopify: not an http(s) store URL: {scheme}://{host}", source=SOURCE)
     if host == "localhost" or host.endswith(".localhost") or _private_address(host):
         raise http.SourceError(f"Shopify: refusing a local or private store address: {host}", source=SOURCE)
     netloc = f"[{host}]" if ":" in host else host
-    return f"{scheme}://{netloc}" + (f":{port}" if port else "")
+    origin = f"{scheme}://{netloc}" + (f":{port}" if port else "")
+    try:
+        httpx.URL(origin).host  # what every request does first; .host also decodes an xn-- name
+    except (httpx.InvalidURL, ValueError, UnicodeError):
+        raise http.SourceError("Shopify: invalid store URL", source=SOURCE) from None
+    return origin
+
+
+def _ascii_host(host: str) -> str:
+    """The host name as httpx sends it: IDNA 2008 for a non-ASCII name.
+
+    Raises UnicodeError (idna.IDNAError) for a name that is not valid IDNA, including an
+    "xn--" label that is not valid Punycode.
+    """
+    if not host.isascii():
+        return idna.encode(host).decode("ascii")
+    for label in host.split("."):
+        if label.startswith("xn--"):
+            idna.decode(label)
+    return host
 
 
 def _private_address(host: str) -> bool:

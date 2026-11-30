@@ -9,7 +9,7 @@ import respx
 
 from pra import http
 from pra.http import make_client
-from pra.sources.shopify import fetch_catalog
+from pra.sources.shopify import fetch_catalog, store_origin
 
 FIX = Path(__file__).parent / "fixtures"
 STORE = "https://shop.example.com"
@@ -137,3 +137,28 @@ async def test_shopify_rejects_unsafe_store_urls(client, url):
     with respx.mock:  # any request would fail: no routes
         with pytest.raises(http.SourceError):
             await fetch_catalog(client, url)
+
+
+# --- review finding M2: one malformed store URL must fail that store, not every run ---
+
+
+@pytest.mark.parametrize("url", [
+    "https://[x",  # unclosed IPv6 bracket: urlsplit raises ValueError
+    "https://shop.example.com]",  # stray bracket
+    "https://\u2603.example.com",  # a snowman is not allowed in an IDNA label
+    "https://b\u00fccher..example",  # empty label in an IDNA name
+    "https://xn--zz.example.com",  # an xn-- label that is not valid Punycode
+    "https://shop.example.com:99999",  # port out of range
+    "https://sh\x00op.example.com",  # a control character the HTTP client refuses
+], ids=["open-bracket", "stray-bracket", "idna-codepoint", "idna-empty-label", "bad-a-label", "port", "control-char"])
+async def test_shopify_malformed_store_url_is_source_error(client, url):
+    with respx.mock:  # any request would fail: no routes
+        with pytest.raises(http.SourceError) as err:
+            await fetch_catalog(client, url)
+    assert err.value.source == "shopify"
+
+
+def test_shopify_store_host_is_idna_encoded():
+    assert store_origin("https://Bücher.Example/sale?page=2") == "https://xn--bcher-kva.example"
+    assert store_origin("shop.example.com:8443/collections/all") == "https://shop.example.com:8443"
+    assert store_origin("https://[2606:4700:4700::1111]/") == "https://[2606:4700:4700::1111]"
