@@ -175,14 +175,20 @@ async def test_collect_spends_search_budget(tmp_path, shopify):
 async def test_web_search_allowance_fits_turn_cap_and_retry(tmp_path, shopify, searches_left):
     # Each sequential search takes a turn and the JSON answer needs one more, so the
     # allowance named in the prompt must leave room for the answer within max_turns.
-    # ask_json may run the whole call a second time with the same prompt, so two
-    # attempts together must stay within the stage's share and the run's budget.
+    # The allowance stays at half the stage's share (kept from when a retry re-ran the
+    # whole call), which is conservative now that the retry has no tools.
     ctx = make_ctx(replies=[("no json", 0), web_reply()], searches_left=searches_left)
 
     await collect(ctx, stores_path=tmp_path / "stores.toml")
 
     raw = ctx.llm.raw
-    for prompt, turns in zip(raw.prompts, raw.max_turns, strict=True):
+    # A bad first reply is repaired by a call with no tools and one turn (llm.ask_json),
+    # so only tool-using calls spend searches and must name the allowance.
+    repairs = [i for i, tools in enumerate(raw.tools) if not tools]
+    assert repairs == [1] and raw.max_turns[1] == 1
+    for i, (prompt, turns) in enumerate(zip(raw.prompts, raw.max_turns, strict=True)):
+        if i in repairs:
+            continue
         named = re.findall(r"Use at most (\d+)", prompt)
         assert named, "the prompt must name this call's search allowance"
         allowance = int(named[0])

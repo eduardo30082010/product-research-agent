@@ -142,17 +142,23 @@ class ClaudeLLM:
         assert_plan_billing()
         tools = tools or []
         base = prompt + _schema_instruction(schema)
-        full = base
-        searches = 0
-        for attempt in range(2):
-            text, used = await self.raw(full, model=model, tools=tools, max_turns=max_turns)
-            searches += used
-            try:
-                return parse_and_validate(text, schema), searches
-            except ValueError as e:
-                full = (
-                    base
-                    + f"\n\nYour previous reply failed validation: {e}\n"
-                    "Reply again with corrected JSON only."
-                )
-        return None, searches
+        text, searches = await self.raw(base, model=model, tools=tools, max_turns=max_turns)
+        try:
+            return parse_and_validate(text, schema), searches
+        except ValueError as e:
+            error = e
+        # One repair call with no tools and one turn: it reformats the reply already
+        # paid for, instead of repeating the research and its web searches.
+        repair = (
+            "Your previous reply failed validation: "
+            f"{error}\n\nPrevious reply:\n<<<\n{text}\n>>>\n\n"
+            "Rewrite it as JSON only. Keep only facts that are in the previous reply; "
+            "use null for anything missing."
+            + _schema_instruction(schema)
+        )
+        text, used = await self.raw(repair, model=model, tools=[], max_turns=1)
+        searches += used
+        try:
+            return parse_and_validate(text, schema), searches
+        except ValueError:
+            return None, searches

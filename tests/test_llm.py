@@ -50,3 +50,15 @@ async def test_refuses_with_api_key(monkeypatch):
     with pytest.raises(ConfigError):
         await llm.ask_json("p", M, model="claude-haiku-5-5")
     assert llm.raw.calls == 0
+
+
+async def test_retry_repairs_json_without_tools():
+    """A bad reply from a tool-using call is repaired by a cheap call with no tools,
+    so web searches and plan usage are not spent twice."""
+    llm = ClaudeLLM(raw=FakeRaw([("Findings: x is three", 5), ('{"x": 3}', 0)]))
+    obj, searches = await llm.ask_json(
+        "research", M, model="claude-sonnet-5-5", tools=["WebSearch", "WebFetch"], max_turns=8
+    )
+    assert obj.x == 3 and searches == 5
+    assert llm.raw.tools[1] == []
+    assert "Findings: x is three" in llm.raw.prompts[1]

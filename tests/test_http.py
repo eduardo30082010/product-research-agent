@@ -1,4 +1,6 @@
 import httpx
+import logging
+
 import pytest
 import respx
 
@@ -135,14 +137,18 @@ async def test_post_json_sends_body(clock):
 
 
 def test_httpx_logger_does_not_log_request_urls():
-    import logging
+    """Importing pra.http pins the httpx loggers to WARNING explicitly.
 
-    import importlib
+    Checked in a fresh interpreter so the test neither reloads pra.http (which
+    would create a second SourceError class) nor changes this process's root logger.
+    """
+    import subprocess
+    import sys
 
-    import pra.http
-
-    logging.getLogger().setLevel(logging.INFO)  # an app that logs at INFO
-    importlib.reload(pra.http)
+    code = (
+        "import logging; logging.getLogger().setLevel(logging.INFO); import pra.http; "
+        "print(logging.getLogger('httpx').level, logging.getLogger('httpcore').level)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     # httpx logs full request URLs (YouTube key=...) at INFO; it must stay quiet.
-    assert logging.getLogger("httpx").level == logging.WARNING
-    assert logging.getLogger("httpcore").level == logging.WARNING
+    assert out.stdout.split() == [str(logging.WARNING)] * 2
