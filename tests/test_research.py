@@ -336,10 +336,11 @@ async def test_failed_call_is_stored_as_research_failed_and_run_continues(tmp_pa
     assert db.load_items(ctx.conn, ctx.run_id, "research", Researched) == out
     assert db.done_ids(ctx.conn, ctx.run_id, "research") == {"aaaaaaaaaaaa:US", "bbbbbbbbbbbb:US"}
     (line,) = [e for e in ctx.errors if "Item A" in e]
-    assert "(US)" in line and type(error).__name__ in line and "research failed" in line
-    # The failed call's real spend is unknown, so it is charged its full share (10 // 2).
-    assert "5 web searches left" in ctx.llm.raw.prompts[1]
-    assert ctx.searches_left == 5
+    assert "(US)" in line and "research failed" in line
+    assert type(error).__name__ in ctx.llm.errors[0]  # ClaudeLLM notes why the call gave no answer
+    # A failed call is charged the searches it used before it failed (none here).
+    assert "10 web searches left" in ctx.llm.raw.prompts[1]
+    assert ctx.searches_left == 10
 
 
 async def test_failed_call_error_line_is_redacted(tmp_path, monkeypatch):
