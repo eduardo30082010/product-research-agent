@@ -171,10 +171,10 @@ def _published(value: Any) -> date | None:
         return None
     try:
         when = datetime.fromisoformat(value.strip())
-    except ValueError:
+        if when.tzinfo is not None:
+            when = when.astimezone(timezone.utc)
+    except (ValueError, OverflowError):  # OverflowError: an offset that moves it past year 1 or 9999
         return None
-    if when.tzinfo is not None:
-        when = when.astimezone(timezone.utc)
     return when.date()
 
 

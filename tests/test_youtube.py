@@ -161,7 +161,8 @@ async def test_short_page_counts_its_relevant_titles():
 async def test_full_page_without_readable_dates_counts_relevant_titles():
     items = [video(f"Posture corrector {i}", None, i) for i in range(20)]
     items += [video(f"Posture corrector {i}", "last Tuesday", i) for i in range(20, 40)]
-    items += [video(f"Garden hose {i}", None, i) for i in range(40, 49)]
+    items += [video(f"Garden hose {i}", None, i) for i in range(40, 48)]
+    items.append(video("Garden hose 48", "0001-01-01T00:00:00+05:00", 48))  # before year 1 in UTC
     items.append(video("Garden hose 49", 1764000000, 49))  # not a string
     assert await counts_for([reply(items), EMPTY, EMPTY, EMPTY]) == [40, 0, 0, 0]
 
