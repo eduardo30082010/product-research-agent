@@ -1,0 +1,62 @@
+{
+    "site_id": "MLB",
+    "query": "organizador de gaveta",
+    "paging": {
+        "total": 4,
+        "primary_results": 4,
+        "offset": 0,
+        "limit": 20
+    },
+    "results": [
+        {
+            "id": "MLB0000000001",
+            "title": "Organizador De Gaveta Multiuso Kit 6 Peças",
+            "condition": "new",
+            "permalink": "https://produto.mercadolivre.com.br/MLB-0000000001-organizador-de-gaveta-multiuso-kit-6-pecas-_JM",
+            "site_id": "MLB",
+            "category_id": "MLB1574",
+            "currency_id": "BRL",
+            "price": 89.9,
+            "original_price": null,
+            "sold_quantity": 500,
+            "available_quantity": 250,
+            "thumbnail": "http://http2.mlstatic.com/D_000000-MLB00000000000_000000-I.jpg"
+        },
+        {
+            "id": "MLB0000000002",
+            "title": "Divisória Organizadora Para Gaveta Ajustável",
+            "condition": "new",
+            "permalink": "https://produto.mercadolivre.com.br/MLB-0000000002-divisoria-organizadora-para-gaveta-ajustavel-_JM",
+            "site_id": "MLB",
+            "category_id": "MLB1574",
+            "currency_id": "BRL",
+            "price": 129,
+            "original_price": 159,
+            "available_quantity": 50,
+            "thumbnail": "http://http2.mlstatic.com/D_000000-MLB00000000001_000000-I.jpg"
+        },
+        {
+            "id": "MLB0000000003",
+            "title": "Organizador De Gaveta Sem Preço",
+            "condition": "new",
+            "permalink": "https://produto.mercadolivre.com.br/MLB-0000000003-organizador-de-gaveta-sem-preco-_JM",
+            "site_id": "MLB",
+            "category_id": "MLB1574",
+            "currency_id": "BRL",
+            "price": null,
+            "available_quantity": 1
+        },
+        {
+            "id": "MLB0000000004",
+            "title": "Organizador De Gaveta Importado",
+            "condition": "new",
+            "permalink": "https://produto.mercadolivre.com.br/MLB-0000000004-organizador-de-gaveta-importado-_JM",
+            "site_id": "MLB",
+            "category_id": "MLB1574",
+            "currency_id": "USD",
+            "price": 25,
+            "sold_quantity": 5,
+            "available_quantity": 1
+        }
+    ]
+}

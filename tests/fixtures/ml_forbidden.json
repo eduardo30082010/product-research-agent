@@ -1,0 +1,6 @@
+{
+    "status": 403,
+    "error": "access_denied",
+    "message": "access to the requested resource is forbidden",
+    "code": "FORBIDDEN"
+}
