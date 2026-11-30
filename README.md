@@ -8,7 +8,7 @@ Once a week, on Sunday at 02:00, this program looks for products you could sell 
 
 Do these steps once, in this order.
 
-Use a normal PowerShell window for every command in this guide. To open one in the project folder: open the folder in File Explorer, click the address bar, type `powershell` and press Enter. Do not use a terminal inside the Claude desktop app. It passes its own Claude settings to the agent, and the run then fails with "Not logged in".
+Use a normal PowerShell window for every command in this guide. To open one in the project folder: open the folder in File Explorer, click the address bar, type `powershell` and press Enter. Do not use a terminal inside the Claude desktop app. It passes its own Claude settings to the agent, so the run refuses to start ("ANTHROPIC_BASE_URL is set") or fails with "Not logged in".
 
 ### Step 1: Install uv
 
@@ -88,16 +88,17 @@ What the script sets up in Windows Task Scheduler (Agendador de Tarefas):
 - It starts every Sunday at 02:00. Then it starts again every 5 hours for 3 days, until Tuesday night. These later starts are retries.
 - It runs only while you are signed in to Windows. The PC must be on. A locked screen is fine.
 - If the PC was off or asleep at a start time, Windows starts the run as soon as it can after you turn the PC on and sign in.
-- A start does nothing when this week's run already finished, when it failed, when the run already started 5 times this week, or when a run is going.
-- A run that paused at the plan usage limit (exit code 75) is tried again 5 hours later, up to 4 times. It goes on from where it stopped. This also works when the first start of the week came late, for example on Monday because the PC was off on Sunday.
-- A run that failed (exit code 1) is not tried again by itself. A new start would begin the whole run again and use your plan usage and the YouTube quota a second time. See [Troubleshooting](#troubleshooting).
+- A start does nothing when this week's run already finished, when it stopped with exit code 78 or 1 (see below), when the run already started 5 times this week, or when a run is going.
+- A run that paused at the plan usage limit, or stopped with an error (exit code 75), is tried again 5 hours later, up to 4 times. It goes on from where it stopped. This also works when the first start of the week came late, for example on Monday because the PC was off on Sunday.
+- A run that stopped with a setup or sign-in problem (exit code 78), such as a missing key or an expired Claude sign-in, is not tried again by itself: retrying cannot fix it. Fix the cause, then run `scripts\run_now.ps1`. The run goes on from where it stopped. See [Troubleshooting](#troubleshooting).
+- A run that stopped with an error 3 times (exit code 1) is closed and is not tried again by itself: the same error would come back. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
 - A run is stopped after 6 hours. Two runs never go at the same time, even when you also start one by hand.
 - It also runs on battery power.
 - While a run is going, a black command window is open on your screen. Leave it open: closing it stops the run. A start that has nothing to do opens it for a second.
 - Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, one file per day, for example `data\logs\run-20261206.log`.
-- The task keeps short notes on each week in `data\logs`, named after the Sunday of that week: `data\logs\week-<yyyyMMdd>.done` when the run finished, `.failed` when it failed, and `.starts` with the number of starts.
+- The task keeps short notes on each week in `data\logs`, named after the Sunday of that week: `data\logs\week-<yyyyMMdd>.done` when the run finished, `.failed` with the exit code (78 or 1) when it stopped with a problem that needs you, and `.starts` with the number of starts.
 
-To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log. If this week's run already finished or failed, the start does nothing, and the log says "Skipped".
+To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log. If this week's run already finished or stopped with exit code 78 or 1, the start does nothing, and the log says "Skipped".
 
 Run the script again after you move the project folder or reinstall uv. It replaces the old task.
 
@@ -109,7 +110,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 
 
 ### Run it now, by hand
 
-Use this when you want a report now, or to start a run again after it failed. Right-click `scripts\run_now.ps1` and choose **Run with PowerShell** (Executar com o PowerShell). Or type:
+Use this when you want a report now, or to start a run again after it stopped with exit code 78 or 1 and you fixed the cause. Right-click `scripts\run_now.ps1` and choose **Run with PowerShell** (Executar com o PowerShell). Or type:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_now.ps1
@@ -153,7 +154,7 @@ Get it from your CJ Dropshipping account's API settings: sign in to CJ Dropshipp
 
 ### 2. YOUTUBE_API_KEY (required)
 
-Without it no product can qualify for a list, because YouTube history is the durability signal.
+Without it no product can qualify for a list, because YouTube history is the durability signal. The run refuses to start without it (exit code 78), so it never spends your Claude plan usage on a report that would be empty.
 
 1. Go to https://console.cloud.google.com and sign in with a Google account.
 2. Create a project.
@@ -267,23 +268,32 @@ categories = { home = "MLB1574", fitness = "MLB1276", electronics_accessory = "M
 
 ## Troubleshooting
 
-Look first at the log, `data\logs\run-<yyyyMMdd>.log`. Then look at the task in Task Scheduler: Start menu > Task Scheduler (Agendador de Tarefas) > Task Scheduler Library > `ProductResearchAgent`. Its last run result shows the exit code: `0x0` is 0, `0x4B` is 75, and `0x1` is 1.
+Look first at the log, `data\logs\run-<yyyyMMdd>.log`. Then look at the task in Task Scheduler: Start menu > Task Scheduler (Agendador de Tarefas) > Task Scheduler Library > `ProductResearchAgent`. Its last run result shows the exit code: `0x0` is 0, `0x4B` is 75, `0x4E` is 78, and `0x1` is 1.
 
-The agent's exit codes: 0 means the run is done, 75 means it paused at the Claude plan usage limit, 1 means it failed. A start that does nothing ends with 0 when this week's run finished, 1 when it failed, and 75 when the run is still paused or another run is going.
+The agent's exit codes:
 
-- **Exit code 75 (plan usage limit).** The run saved its progress and stopped. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. The retries go on until Tuesday night, so this also works when the first start of the week came late. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times this week", run `scripts\run_now.ps1` after the limit resets.
-- **Exit code 1 (failed).** Read the end of the log. The task does not try a failed run again, because a new start would begin the whole run again. Later starts that week only write "Skipped: this week has a failed run" in the log. Fix the cause, then run `scripts\run_now.ps1`. If the run failed at once, for example because a key was missing, you can start it again right away. If it ran for a while first, wait until the next day. It may have used YouTube's daily quota, and a second run on the same day would get no YouTube data, so no product could qualify for a list.
-- **Each start is in the log.** A run writes a line when it starts, with the number of the start this week, and a line with its exit code when it ends. A start that had nothing to do writes a line that begins with "Skipped" and says why. The one exception: a start while another run is writing that same log leaves no line.
-- **"Not logged in · Please run /login".** Claude Code is not signed in. Do setup step 3 again. This also happens when the run starts from a terminal inside the Claude desktop app. Use a normal PowerShell window.
-- **"ANTHROPIC_API_KEY is set".** Remove the variable, then open a new PowerShell window:
+- 0: the run is done.
+- 75: the run stopped before the end and kept its progress. It paused at the Claude plan usage limit, or it stopped with an error that the next start can resume from, or another run was going. The task tries again.
+- 78: a setup or sign-in problem. Retrying cannot fix it, so the task stops trying until you fix it.
+- 1: the run stopped with an error 3 times, so it is closed. The task stops trying until you fix the cause.
+
+A start that does nothing ends with 0 when this week's run finished, with 78 or 1 when this week's run stopped with that code, and with 75 when the run was already started 5 times this week or another run is going.
+
+- **Exit code 75 (plan usage limit or an error).** The run saved its progress and stopped. The log says why. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. The retries go on until Tuesday night, so this also works when the first start of the week came late. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times this week", run `scripts\run_now.ps1` after the limit resets.
+- **Exit code 78 (setup or sign-in problem).** The end of the log says what is wrong, for example a key missing from `.env`, `ANTHROPIC_API_KEY` or another Claude variable set, a `config/settings.toml` that cannot be read, or Claude Code not signed in. Later starts that week only write "Skipped: this week has a run that stopped with exit code 78" in the log. Fix the cause, then run `scripts\run_now.ps1`. A run that had started goes on from where it stopped, for up to 3 days after it first started.
+- **Exit code 1 (failed).** The run stopped with an error 3 times, so it is closed: the same error came back each time, for example a bug or data the agent cannot read. Read the end of the log. Later starts that week only write "Skipped: this week has a run that stopped with exit code 1" in the log. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
+- **Each start is in the log.** A run writes a line when it starts, with the number of the start this week, and a line with its exit code when it ends. After exit code 78 or 1 it adds a line that says what to do. A start that had nothing to do writes a line that begins with "Skipped" and says why. The one exception: a start while another run is writing that same log leaves no line.
+- **"Not logged in · Please run /login" (exit code 78).** Claude Code is not signed in, or its sign-in expired. The log line says how to sign in again: do setup step 3 again, then run `scripts\run_now.ps1`. This also happens when the run starts from a terminal inside the Claude desktop app. Use a normal PowerShell window.
+- **"ANTHROPIC_BASE_URL is set" (exit code 78).** The run was started from a terminal inside the Claude desktop app. Start it from a normal PowerShell window or Task Scheduler instead.
+- **"ANTHROPIC_API_KEY is set" (exit code 78).** Remove the variable, then open a new PowerShell window. The same goes for `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`, which also move Claude calls off your Pro plan:
 
   ```powershell
   [Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', $null, 'User')
   ```
 
   If it is set for the whole PC, run the same command with `'Machine'` instead of `'User'`, in a PowerShell window opened as administrator.
-- **A key is missing.** Run `uv run pra check-keys`. Add the missing key to `.env`. Without `CJ_API_KEY` there are no supplier products. Without `YOUTUBE_API_KEY` no product can qualify for a list.
-- **YouTube says the daily quota is exceeded.** Wait until the next day. Do not start two runs on one day.
+- **A key is missing (exit code 78).** Run `uv run pra check-keys`. Add the missing key to `.env`. Without `CJ_API_KEY` there are no supplier products. Without `YOUTUBE_API_KEY` no product can qualify for a list, so the run does not start.
+- **YouTube says the daily quota is exceeded.** The quota of 10,000 units renews every day. One run uses up to about 9,600, so do not start two new runs on one day. A run that goes on from where it stopped does not look up again what it already looked up.
 - **Mercado Livre stops working after about 6 months.** The Mercado Livre sign-in has expired. It also expires after 4 months without use, or when you change your Mercado Livre password or the app's Secret Key. Run `uv run pra ml-auth` again.
 - **The PC was off on Sunday.** The run should start by itself soon after you turn the PC on and sign in, and it gets the same retries. Wait about 15 minutes, then look in the log. If no run started, run `scripts\run_now.ps1`.
 - **"uv was not found".** Install uv (setup step 1), open a new PowerShell window, and run `scripts\register_task.ps1` again.

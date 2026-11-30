@@ -12,24 +12,34 @@ Registers the task "ProductResearchAgent" for the current Windows user:
 - Action: cmd.exe runs "<full path of uv> run pra run" in the project folder (the folder
   above this scripts folder) and appends stdout and stderr to data\logs\run-<yyyyMMdd>.log,
   one log per day.
-- Retries: "pra run" ends with 0 when done, 75 when it paused at the Claude plan usage
-  limit (the next start resumes from the last finished stage) and 1 when it failed (the
-  pipeline does not resume a failed run, so the next start would be a new full run).
+- Retries: "pra run" ends with
+    0   done;
+    75  stopped before the end with its progress saved: paused at the Claude plan usage
+        limit, stopped by an error that the next start resumes from (up to 3 errors), or
+        another run was going. The next start resumes from the last finished stage;
+    78  a setup or sign-in problem, such as a missing key, ANTHROPIC_API_KEY set, a settings
+        file that cannot be read, or Claude Code not signed in. Retrying cannot fix it; once
+        the owner has fixed it, the next start resumes the run;
+    1   the run stopped with an error 3 times, so it is closed; the next start begins a new run.
   Task Scheduler's "restart on failure" acts only when a task cannot start at all; a
-  program that ends with 75 or 1 counts as completed. So the Sunday start repeats every
+  program that ends with 75, 78 or 1 counts as completed. So the Sunday start repeats every
   5 hours for 3 days, as long as a paused run can be resumed. The command keeps notes on
   each week in data\logs, named after the Sunday of that week:
     week-<yyyyMMdd>.done    the run ended with 0. Later starts that week do nothing (exit 0).
-    week-<yyyyMMdd>.failed  the run ended with a code other than 0 and 75. Later starts that
-                            week do nothing (exit 1): a retry would be a new full run that
-                            spends the plan usage and the YouTube quota a second time.
+    week-<yyyyMMdd>.failed  the run ended with a code other than 0 and 75; the note holds 78
+                            for a setup or sign-in problem, else 1. The log says why and what
+                            to do. Later starts that week do nothing and end with that code:
+                            retrying cannot fix a setup problem, and after a closed run a
+                            retry would be a new full run that spends the plan usage and the
+                            YouTube quota a second time.
     week-<yyyyMMdd>.starts  how many times the run started that week. After 5 starts (the
                             first start and 4 retries, spec section 12) later starts do
                             nothing (exit 75).
-  So a run that paused with 75 is tried again 5 hours later, up to 4 times, also when the
+  So a run that stopped with 75 is tried again 5 hours later, up to 4 times, also when the
   first start of the week came late, for example on Monday after a missed Sunday.
-  scripts\run_now.ps1 clears the notes of the week before it starts a run by hand. The
-  restart settings (4 times, 5 hours apart) stay on for a start that fails outright.
+  scripts\run_now.ps1 clears the notes of the week before it starts a run by hand, so after
+  the owner fixes a setup problem it goes on with the run. The restart settings (4 times,
+  5 hours apart) stay on for a start that fails outright.
 - One run at a time: the command holds data\logs\run.lock open while it runs, and a start
   that finds it held does nothing (exit 75), whether the other run came from this task or
   from scripts\run_now.ps1.
@@ -155,13 +165,18 @@ foreach ($path in @($ProjectDir, $UvPath, $PowerShellExe)) {
 #     file without sharing write access, so no second command can open it until this process,
 #     and any child that is still running, has ended; a killed run frees it too. Holding it:
 #     a. this week's run finished (week-<Sunday>.done): note it in the log and stop with 0;
-#     b. this week's run failed (week-<Sunday>.failed): note it and stop with 1. A new start
-#        would be a new full run, so only run_now.ps1 starts it again;
+#     b. this week's run stopped with a code other than 0 and 75 (week-<Sunday>.failed holds
+#        78 for a setup or sign-in problem, else 1): note it and stop with that code. Retrying
+#        cannot fix either, so only run_now.ps1 starts the run again;
 #     c. the run already started 5 times this week (week-<Sunday>.starts holds the count):
 #        note it and stop with 75;
 #     d. otherwise count this start, and run uv ("pra run") with stdout and stderr appended to
 #        the log between a start line and an end line with the exit code. Exit code 0 writes
-#        the done note; any code other than 0 and 75 writes the failed note.
+#        the done note. 75 (usage limit, an error the run resumes from, or a busy run) writes
+#        nothing, so the next start resumes the run. 78 writes the failed note with 78 and a
+#        log line about a setup or sign-in problem; any other code writes it with 1 and a log
+#        line about a run closed after 3 errors or a program that could not run. Both lines
+#        say what to do.
 #  5. When another run holds the lock, the start does nothing: it notes that in the log (not
 #     possible while the other run writes that same log) and on the screen, and stops with 75.
 #  6. cmd.exe ends with uv's exit code, which Task Scheduler shows as the last run result.
@@ -177,7 +192,7 @@ $dates = '$t ^= [DateTime]::Today^; $n ^= -[int]$t.DayOfWeek^; $ts ^= New-TimeSp
 $locked = @(
     'set "PRA_LOCKED=1"',
     ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: this week has a finished run.>> "{1}" & exit 0))' -f $done, $log),
-    ('(if exist "{0}" (echo [!DATE! !TIME!] Skipped: this week has a failed run. Read the log of that day, then start scripts\run_now.ps1.>> "{1}" & exit 1))' -f $failed, $log),
+    ('(if exist "{0}" (set "PRA_FAILED=1" & set /p PRA_FAILED=<"{0}" & (if not "!PRA_FAILED!"=="78" set "PRA_FAILED=1") & echo [!DATE! !TIME!] Skipped: this week has a run that stopped with exit code !PRA_FAILED!. Retrying cannot fix it. Read the log of that day, fix the cause, then start scripts\run_now.ps1.>> "{1}" & exit !PRA_FAILED!))' -f $failed, $log),
     'set "PRA_STARTS=0"',
     ('(if exist "{0}" set /p PRA_STARTS=<"{0}")' -f $starts),
     ('(if !PRA_STARTS! geq 5 (echo [!DATE! !TIME!] Skipped: the run was started 5 times this week. Start scripts\run_now.ps1 after the plan usage limit resets.>> "{0}" & exit 75))' -f $log),
@@ -188,7 +203,8 @@ $locked = @(
     'set "PRA_RC=!ERRORLEVEL!"',
     ('echo [!DATE! !TIME!] Run ended with exit code !PRA_RC!.>> "{0}"' -f $log),
     ('(if !PRA_RC! equ 0 (echo done> "{0}"))' -f $done),
-    ('(if !PRA_RC! neq 0 if !PRA_RC! neq 75 (echo failed> "{0}"))' -f $failed)
+    ('(if !PRA_RC! equ 78 ((>"{0}" echo 78) & echo [!DATE! !TIME!] Stopped: a setup or sign-in problem, such as a missing key or an expired Claude sign-in. Retrying cannot fix it, so later starts this week do nothing. Read the lines above, fix the cause, then start scripts\run_now.ps1 to go on with the run.>> "{1}"))' -f $failed, $log),
+    ('(if !PRA_RC! neq 0 if !PRA_RC! neq 75 if !PRA_RC! neq 78 ((>"{0}" echo 1) & echo [!DATE! !TIME!] Failed: the run stopped with an error 3 times and is closed, or the program could not run. Later starts this week do nothing. Read the lines above, fix the cause, then start scripts\run_now.ps1 for a new run.>> "{1}"))' -f $failed, $log)
 )
 $parts = @(
     'set "PYTHONIOENCODING=utf-8"',
@@ -234,7 +250,7 @@ $userId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
 
 # Restart on failure covers a start that fails outright (Task Scheduler does not count an
-# exit code of 75 or 1 as a failure; the repeats above handle those). A missed Sunday runs
+# exit code of 75, 78 or 1 as a failure; the repeats above handle 75). A missed Sunday runs
 # when the PC is next available. Battery power does not stop or skip a run.
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 4 -RestartInterval (New-TimeSpan -Hours 5) -ExecutionTimeLimit (New-TimeSpan -Hours 6) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
@@ -255,10 +271,11 @@ $summary = @(
     "Schedule:     every Sunday at $RunTime local time; first run $($firstRun.ToString('yyyy-MM-dd HH:mm', $Invariant))",
     "Start in:     $ProjectDir",
     "Log file:     $LogDir\run-<yyyyMMdd>.log, one per day",
-    'Retries:      starts again every 5 hours for 3 days, until Tuesday night. A start does nothing',
-    "              once this week's run finished (exit 0) or failed (any other code but 75), after",
-    '              5 starts in a week, or while another run is going. So exit 75 (plan usage limit)',
-    '              is tried again 5 hours later, up to 4 times; a failed run is not tried again.',
+    'Retries:      starts again every 5 hours for 3 days, until Tuesday night. Exit 75 (plan usage',
+    '              limit, or an error the run resumes from) is tried again 5 hours later, up to 4',
+    "              times. A start does nothing once this week's run finished (exit 0) or stopped",
+    '              with 78 (a setup or sign-in problem) or 1 (closed after 3 errors), after 5',
+    '              starts in a week, or while another run is going.',
     "Week notes:   $LogDir\week-<yyyyMMdd of that Sunday>.done, .failed and .starts",
     'Missed run:   starts as soon as possible after a missed Sunday, with the same retries',
     "Time limit:   6 hours; two runs never go at the same time ($LogDir\run.lock)",

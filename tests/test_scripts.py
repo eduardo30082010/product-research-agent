@@ -356,9 +356,11 @@ FAKE_UV_SCRIPT = "\r\n".join([
 
 UV_RAN = "fake uv args: run pra run"
 SKIP_DONE = "Skipped: this week has a finished run."
-SKIP_FAILED = "Skipped: this week has a failed run."
+SKIP_FAILED = "Skipped: this week has a run that stopped with exit code"
 SKIP_STARTS = "Skipped: the run was started 5 times this week."
 SKIP_BUSY = "Skipped: another run is going."
+STOPPED_SETUP = "Stopped: a setup or sign-in problem"  # logged after exit code 78
+STOPPED_FAILED = "Failed: the run stopped with an error 3 times and is closed"  # after 1 or another code
 
 
 @pytest.fixture
@@ -495,24 +497,45 @@ def test_scheduled_command_resumes_a_paused_run_on_the_next_start(sandbox_projec
 
 
 @needs_powershell
-@pytest.mark.parametrize("exit_code", [1, 2], ids=["failed", "other-error"])
-def test_scheduled_command_does_not_start_a_failed_run_again(sandbox_project, tmp_path, exit_code):
-    # Review finding: the pipeline resumes only a paused run. A start after a failure would be a
-    # fresh full run, spending plan usage and YouTube quota again, so the task does not retry it.
+@pytest.mark.parametrize(("exit_code", "line", "skip_code"), [
+    (78, STOPPED_SETUP, 78),
+    (1, STOPPED_FAILED, 1),
+    (2, STOPPED_FAILED, 1),
+], ids=["setup-problem", "closed-after-crashes", "other-error"])
+def test_scheduled_command_does_not_retry_a_run_that_needs_the_owner(sandbox_project, tmp_path, exit_code, line,
+                                                                    skip_code):
+    # Review I1: exit code 75 covers every stop the next start can resume from (usage limit,
+    # crash, busy). 78 (a setup or sign-in problem) and 1 (closed after 3 crashes) cannot be fixed
+    # by retrying, so the task stops for the week and the log says why and what to do.
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = str(exit_code)
     command = _scheduled_command(project, env, tmp_path)
     assert _start_like_task_scheduler(command, project, env)[0] == exit_code
     files = _run_files(project)
     assert files.failed.exists()
+    text = _log_text(files)
+    assert text.count(line) == 1 and "scripts\\run_now.ps1" in text.split(line, 1)[1].splitlines()[0]
     env["FAKE_UV_EXIT"] = "0"
-    # The 5-hour repeat does nothing and keeps the failure visible as the last run result.
-    assert _start_like_task_scheduler(command, project, env)[0] == 1
+    # The 5-hour repeat does nothing and keeps the cause visible as the last run result.
+    assert _start_like_task_scheduler(command, project, env)[0] == skip_code
     text = _log_text(files)
     assert text.count(UV_RAN) == 1
-    assert text.count(SKIP_FAILED) == 1
+    assert text.count(f"{SKIP_FAILED} {skip_code}.") == 1
     assert not files.done.exists()
     assert _starts(files) == 1
+
+
+@needs_powershell
+def test_scheduled_command_retries_a_resumable_stop_without_a_failed_note(sandbox_project, tmp_path):
+    # Exit code 75 also stands for a crash the next start resumes from: no failed note, no stop line.
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "75"
+    command = _scheduled_command(project, env, tmp_path)
+    assert _start_like_task_scheduler(command, project, env)[0] == 75
+    files = _run_files(project)
+    assert not files.failed.exists() and not files.done.exists()
+    text = _log_text(files)
+    assert STOPPED_SETUP not in text and STOPPED_FAILED not in text
 
 
 @needs_powershell
@@ -648,6 +671,28 @@ def test_run_now_runs_the_command_and_passes_on_the_exit_code(sandbox_project, t
 
 
 @needs_powershell
+def test_run_now_explains_a_setup_problem(sandbox_project, tmp_path):
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "78"
+    code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
+    assert code == 78, out
+    assert "exit code 78" in out and "setup or sign-in problem" in out
+    assert "goes on from where it stopped" in out
+    files = _run_files(project)
+    assert files.failed.exists()
+    assert STOPPED_SETUP in _log_text(files)
+
+
+@needs_powershell
+def test_run_now_explains_a_closed_run(sandbox_project, tmp_path):
+    project, env = sandbox_project
+    env["FAKE_UV_EXIT"] = "1"
+    code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
+    assert code == 1, out
+    assert "3 times" in out and "starts a new run" in out
+
+
+@needs_powershell
 def test_run_now_starts_a_failed_run_again_and_the_task_then_resumes_it(sandbox_project, tmp_path):
     project, env = sandbox_project
     command = _scheduled_command(project, env, tmp_path)
@@ -726,14 +771,18 @@ def test_readme_names_the_commands_and_scripts():
 
 
 def test_readme_matches_the_retry_and_overlap_rules():
-    # Review findings: a failed run is not retried (a retry would start over), the retries
-    # last 3 days so a late first start is retried too, and two runs never overlap.
+    # Review findings: the retries last 3 days so a late first start is retried too, and two runs
+    # never overlap. Review I1: exit code 75 (usage limit or an error the run resumes from) is
+    # retried and resumed; 78 (setup or sign-in) and 1 (closed after 3 errors) are not retried.
     text = _readme()
     for needed in (
         "every 5 hours for 3 days",
         "up to 4 times",
-        "failed (exit code 1) is not tried again by itself",
-        "The task does not try a failed run again",
+        "or stopped with an error (exit code 75), is tried again 5 hours later",
+        "(exit code 78), such as a missing key or an expired Claude sign-in, is not tried again by itself",
+        "stopped with an error 3 times (exit code 1) is closed and is not tried again by itself",
+        "**Exit code 78 (setup or sign-in problem).**",
+        "`0x4E` is 78",
         "Two runs never go at the same time",
         "If the PC was off on Sunday, you do not need this script",
         "data\\logs\\week-<yyyyMMdd>.done",
@@ -745,8 +794,32 @@ def test_readme_matches_the_retry_and_overlap_rules():
         "Use this when the PC was off on Sunday",
         "Do not start it on a Sunday before 22:00",
         "If it has not finished by Sunday night",
+        # A stopped run resumes from its checkpoints, so there is nothing to wait a day for.
+        "The task does not try a failed run again",
+        "failed (exit code 1) is not tried again by itself",
+        "wait until the next day",
     ):
         assert wrong not in text, wrong
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_scripts_explain_the_exit_codes_the_pipeline_uses(script):
+    # Review I1: the scripts and the pipeline agree on what each exit code means.
+    text = script.read_text(encoding="ascii")
+    for wrong in ("does not resume a failed run", "the next start would be a new full run"):
+        assert wrong not in text, wrong
+    for needed in ("78", "75", "setup or sign-in problem"):
+        assert needed in text, needed
+
+
+def test_readme_says_which_setup_problems_stop_the_run_before_it_starts():
+    # Review M5: a terminal inside the Claude desktop app sets ANTHROPIC_BASE_URL, which the
+    # billing guard refuses. Review M9: without YouTube the report would be empty, so the run
+    # does not start. Both end with exit code 78 before any Claude call.
+    text = _readme()
+    assert 'so the run refuses to start ("ANTHROPIC_BASE_URL is set") or fails with "Not logged in"' in text
+    assert 'and the run then fails with "Not logged in"' not in text
+    assert "The run refuses to start without it (exit code 78)" in text
 
 
 def test_readme_promises_no_more_than_own_history_and_tracking_do():
