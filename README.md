@@ -1,0 +1,293 @@
+# Product Research Agent
+
+## What it does
+
+Once a week, on Sunday at 02:00, this program looks for products you could sell in your own online store in the United States and in Brazil. It collects ideas from CJ Dropshipping (the supplier), Mercado Livre, competitor Shopify stores and the web. It checks YouTube to see how long interest in a product has lasted. It removes products that break the rules: anything with a battery or a radio (Bluetooth, Wi-Fi), supplements, cosmetics, baby items, clothing and other sized items, fragile items, weapons, and look-alikes of known brands. Code, not Claude, works out the cost, the profit per order and the ad return you need to break even. Claude researches the best candidates and then argues against each one. The result is a weekly report with two lists per country and up to 5 products in each list. Every number in the report links to where it came from. When a number could not be found, the report says "unknown". The agent never guesses.
+
+## One-time setup
+
+Do these steps once, in this order.
+
+Use a normal PowerShell window for every command in this guide. To open one in the project folder: open the folder in File Explorer, click the address bar, type `powershell` and press Enter. Do not use a terminal inside the Claude desktop app. It passes its own Claude settings to the agent, and the run then fails with "Not logged in".
+
+### Step 1: Install uv
+
+uv installs Python and the libraries the agent needs.
+
+```powershell
+winget install --id astral-sh.uv -e
+```
+
+Close PowerShell and open a new window. Then `uv --version` should print a version number. If `winget` is missing, follow https://docs.astral.sh/uv/getting-started/installation/.
+
+### Step 2: Install the agent
+
+```powershell
+uv sync
+```
+
+This downloads Python 3.13 if needed and puts everything in the `.venv` folder.
+
+### Step 3: Sign in to Claude with your Pro plan
+
+The agent talks to Claude through a copy of Claude Code that `uv sync` installed. Sign it in once, as docs/spike-notes.md describes:
+
+```powershell
+.\.venv\Lib\site-packages\claude_agent_sdk\_bundled\claude.exe
+```
+
+1. If it asks how you want to sign in, choose your Claude account (the subscription option, for Pro). If it does not ask, type `/login` and press Enter.
+2. Finish the sign-in in the browser with the Claude account that has the Pro plan.
+3. Type `/exit` and press Enter.
+
+Never choose an API key or "Anthropic Console" option. Never set `ANTHROPIC_API_KEY` on this PC. With that variable set, Claude bills the API instead of using your Pro plan. The agent and both scripts refuse to run while it is set.
+
+### Step 4: Add your API keys
+
+Follow [API keys](#api-keys) below.
+
+### Step 5 (optional): Add competitor stores
+
+Open `config/competitor_stores.toml` in Notepad. Add the addresses of Shopify stores you compete with, in quotes, separated by commas:
+
+```toml
+us = ["https://shop.example.com", "https://another.example.com"]
+br = ["https://loja.example.com"]
+```
+
+The agent uses these stores to count how many shops sell a product and to find selling prices. It also finds stores by itself and adds them under `discovered`, each with a note that gives the country and the date. Look at that list now and then. Move a good store to `us` or `br`, and delete the ones you do not want.
+
+### Step 6: Check the setup
+
+```powershell
+uv run pra spike
+uv run pra check-keys
+```
+
+`uv run pra spike` makes one small call to each Claude model (Haiku, Sonnet and Opus) and one web search. Each line should say `ok`. `uv run pra check-keys` lists each key as set or missing. It never shows a key's value.
+
+### Step 7: Turn on the weekly run
+
+First see what the script would do. This registers nothing:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -DryRun
+```
+
+Then register the weekly run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
+```
+
+`-ExecutionPolicy Bypass` lets this one command run the script. It does not change any Windows setting. You do not need to be an administrator.
+
+What the script sets up in Windows Task Scheduler (Agendador de Tarefas):
+
+- A task named `ProductResearchAgent`, for your Windows user.
+- It runs every Sunday at 02:00.
+- It runs only while you are signed in to Windows. The PC must be on. A locked screen is fine.
+- If the PC was off or asleep at that time, Windows starts the run as soon as it can after you turn the PC on and sign in.
+- On Sunday the task also starts at 07:00, 12:00, 17:00 and 22:00. Such a start does nothing when that day's run already finished. So a run that paused at the plan usage limit (exit code 75) or failed (exit code 1) is tried again 5 hours later, up to 4 times. A paused run goes on from where it stopped.
+- A run is stopped after 6 hours. A second copy never starts while one is running.
+- It also runs on battery power.
+- While a run is going, a black command window is open on your screen. Leave it open: closing it stops the run. A start that has nothing to do opens it for a second.
+- Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, for example `data\logs\run-20261206.log`. A finished run also leaves `data\logs\run-<yyyyMMdd>.done`, which tells the later starts that day to do nothing.
+
+To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log.
+
+Run the script again after you move the project folder or reinstall uv. It replaces the old task.
+
+To turn the weekly run off:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Unregister
+```
+
+### Run it now, by hand
+
+Use this when the PC was off on Sunday, or when you want a report now. Right-click `scripts\run_now.ps1` and choose **Run with PowerShell** (Executar com o PowerShell). Or type:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_now.ps1
+```
+
+It runs the same command as the weekly task and writes to the same log. Leave the window open until it says the run ended. A run can take a long time. At the end it shows the result and waits for Enter.
+
+It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that day's `data\logs\run-<yyyyMMdd>.done` file first. A run you start this way is not tried again by itself. If it pauses at the plan usage limit, start it again after the limit resets.
+
+Do not start it on a Sunday before 22:00. The weekly task may still start then, and two runs at the same time waste your plan usage. It refuses to start while the weekly task is running.
+
+## API keys
+
+The agent needs two keys. A third service, Mercado Livre, is optional. All keys go in one file, `.env`, in the project folder. Read "How to add keys safely" first.
+
+### How to add keys safely
+
+1. Make your own `.env` from the template:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+
+2. Write each key right after its name, as `NAME=value`, with no quotes and no spaces. For example, the YouTube line becomes `YOUTUBE_API_KEY=` followed directly by your key.
+3. Save the file and close Notepad.
+
+Keep your keys safe:
+
+- `.env` is git-ignored, so it stays on this PC. Never commit it. Never paste a key into a chat, an email or a screenshot.
+- `uv run pra check-keys` shows only "set" or "missing", never the values.
+- If a key leaks, delete it at the provider and make a new one.
+
+### 1. CJ_API_KEY (required)
+
+Get it from your CJ Dropshipping account's API settings: sign in to CJ Dropshipping, open the API settings of your account, and create or copy the API key. Put it in `CJ_API_KEY`.
+
+### 2. YOUTUBE_API_KEY (required)
+
+Without it no product can qualify for a list, because YouTube history is the durability signal.
+
+1. Go to https://console.cloud.google.com and sign in with a Google account.
+2. Create a project.
+3. Open **APIs & Services > Library**. Search for "YouTube Data API v3", open it and click **Enable**.
+4. Open **APIs & Services > Credentials > Create credentials > API key**.
+5. Edit the new key. Under **API restrictions**, choose **Restrict key**, select **YouTube Data API v3**, and click **Save**.
+6. Copy the key into `YOUTUBE_API_KEY`.
+
+The free quota is 10,000 units a day. The agent uses at most about 9,600 per run, so do not start two runs on the same day.
+
+### 3. Mercado Livre (optional)
+
+It improves the Brazil signals. The agent runs without it.
+
+1. Go to https://developers.mercadolivre.com.br/devcenter, sign in with your Mercado Livre account, and create an application.
+2. Redirect URI: exactly `https://localhost/`. If the form refuses it, use `https://www.google.com/`.
+3. Permissions: read and offline access only.
+4. Turn on PKCE if the form offers it.
+5. Save the application. Copy the App ID into `ML_CLIENT_ID` and the Secret Key into `ML_CLIENT_SECRET`. Put the same redirect URI into `ML_REDIRECT_URI`, for example `ML_REDIRECT_URI=https://localhost/`. Add that line to `.env` if it is missing.
+6. Run `uv run pra ml-auth` and approve the app in the browser.
+7. The browser then opens the redirect address. For `https://localhost/` it may say "This site can't be reached". That is expected: the address bar still holds the code. Copy the whole address from the address bar and paste it into the prompt in PowerShell. The prompt is hidden, so nothing shows while you paste. Press Enter.
+8. The sign-in is saved in `data\ml_token.json`. `ML_REFRESH_TOKEN` can stay empty.
+
+If the DevCenter shows a request form instead of letting you create an app, skip Mercado Livre. The agent runs without it.
+
+### Nothing else needs a key
+
+Claude uses your Pro sign-in. The exchange rate (Banco Central do Brasil PTAX) and Shopify stores are public.
+
+## Reading the report
+
+Each run writes `reports/<date>/report.html`, for example `reports/2026-12-06/report.html`. Double-click it to open it in your browser. `report.md` in the same folder holds the same report as plain text.
+
+The report has one part for the United States (prices in USD) and one for Brazil (prices in BRL). Each part has two lists:
+
+- **Proven and rising**: steady demand for 12 months or more, plus growth in the last 90 days, seen by at least two independent sources.
+- **Emerging (higher risk)**: first seen in the last 90 days, and growing fast. The demand may not last.
+
+A list holds up to 5 products. The rules are never loosened to fill a list. When fewer products qualify, the list says "Only N products met the evidence bar this week" and names the missing evidence. Expect few US Proven picks at first. There is no free US search trend history, so they need a few months of the agent's own history.
+
+For each product you see:
+
+- **Why**: a short reason written by Claude. It holds no numbers.
+- **Unit economics**: the selling price, product cost, shipping, import tax, ICMS (Brazil only), payment fees, returns allowance, and the profit per order before ads. The selling price is the median competitor price. When there is none, the agent uses 3 times the cost of product, shipping and taxes, and says so.
+- **Break-even ROAS**: the ad return you need so that ads do not lose money. It is the selling price divided by the profit per order. For example, 2.0 means every 1 dollar (or real) spent on ads must bring 2 in sales.
+- **Score**: 0 to 100, made of five parts that are each scored 0 to 10: demand, economics, competition, supplier and risk.
+- **Confidence**: high when at least three independent sources agree, medium with two, low with one. Two signals from the same provider count as one source. A product without a competitor price is always low and can only be in Emerging.
+- **Signals, supplier, top risks and evidence**: each link shows the date it was read.
+- **Ad test plan**: a test budget of USD 50. For Brazil it is the same amount in BRL at the PTAX rate, rounded to R$10. The pass rule: run the ads until they have at least 2,000 impressions. The product passes if the cost per purchase is at or below its profit per order. If a purchase costs more, drop the product.
+- **unknown**: the agent could not find that value.
+
+At the end of the report:
+
+- **Past picks**: earlier picks, checked again after 4, 8 and 12 weeks. It shows YouTube videos, competitor stores and Mercado Livre sold counts (then and now), and the supplier stock now.
+- **Run summary**: products collected, products filtered out and why, deep dives, web searches used, the exchange rate, and any errors, such as a source that was down.
+
+## Changing settings
+
+Your changes go in `config/settings.toml`. Open it with Notepad. The file holds only the values you change. Every default is in `src/pra/config.py`. Look there, but do not edit it. Changes apply from the next run.
+
+How to change a value:
+
+- Lines that start with `#` are notes. They are ignored.
+- Put each value under its section name in square brackets. For example, to lower the US duty to 25% and the minimum margin to 45%:
+
+  ```toml
+  [costs]
+  us_duty_rate = 0.25
+
+  [thresholds]
+  min_margin = 0.45
+  ```
+
+- Rates are fractions: 0.30 means 30%.
+- Each `[section]` may appear only once in the file.
+- Check the spelling. A misspelt name is ignored without a warning.
+
+The values you are most likely to change, with their defaults:
+
+- `[costs]`
+  - `us_duty_rate = 0.30`: US import duty on goods from China. US tariffs changed several times in 2026, so check the current rate.
+  - `br_import_tax_rate = 0.60` and `br_icms_rate = 0.17`: Brazil import tax and ICMS for items shipped from abroad. These come from third-party sources. Confirm them.
+  - `payment_fee_rate = 0.04` and `return_allowance_rate = 0.05`.
+- `[thresholds]`
+  - `min_margin = 0.50`: the profit before ads must be at least 50% of the price.
+  - `max_break_even_roas = 2.5`.
+  - `price_us = [25, 120]` (USD) and `price_br = [80, 500]` (BRL): the price bands.
+  - `max_weight_kg = 2.0`, `max_days_us = 12` and `max_days_br = 15` (delivery days), `min_stock = 200` (supplier units).
+- `[caps]`
+  - `deep_dives = 15` and `web_searches = 40`: how much Claude research one run may do. Lower them if a run uses too much of your plan.
+  - `youtube_products = 24`: products checked on YouTube per run. Each one uses 400 quota units, so do not go above 24.
+  - `picks_per_list = 5` and `ad_test_budget_usd = 50`.
+
+Two lists replace the default list completely when you set them. Copy the full default from `src/pra/config.py` first, then edit the copy:
+
+- `exclusion_keywords`: words that remove a product (battery, bluetooth, glass and more). Put this line at the top of the file, before any `[section]` line.
+- `[seed_keywords]`: the CJ search words for each category. List all three categories: `home`, `fitness` and `electronics_accessory`.
+
+### Mercado Livre categories
+
+The `[mercadolivre]` section picks the Mercado Livre Brasil category for each product category's trend terms:
+
+```toml
+[mercadolivre]
+categories = { home = "MLB1574", fitness = "MLB1276", electronics_accessory = "MLB1051" }
+```
+
+`MLB1051` is Celulares e Telefones: phone stands, holders, mounts and cables. It also brings many phones, which the filters remove. For laptop and desk accessories, use `MLB1648` (Informática) instead.
+
+## Troubleshooting
+
+Look first at the log, `data\logs\run-<yyyyMMdd>.log`. Then look at the task in Task Scheduler: Start menu > Task Scheduler (Agendador de Tarefas) > Task Scheduler Library > `ProductResearchAgent`. Its last run result shows the exit code: `0x0` is 0, `0x4B` is 75, and `0x1` is 1.
+
+The agent's exit codes: 0 means the run is done, 75 means it paused at the Claude plan usage limit, 1 means it failed.
+
+- **Exit code 75 (plan usage limit).** The run saved its progress and stopped. On Sunday the task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If it has not finished by Sunday night, run `scripts\run_now.ps1` after the limit resets.
+- **Exit code 1 (failed).** Read the end of the log. On Sunday the task also tries again 5 hours later.
+- **Each start is in the log.** It shows a line when a run started, a line with its exit code when it ended, and "Skipped" for a later start on a day that already had a finished run.
+- **"Not logged in · Please run /login".** Claude Code is not signed in. Do setup step 3 again. This also happens when the run starts from a terminal inside the Claude desktop app. Use a normal PowerShell window.
+- **"ANTHROPIC_API_KEY is set".** Remove the variable, then open a new PowerShell window:
+
+  ```powershell
+  [Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', $null, 'User')
+  ```
+
+  If it is set for the whole PC, run the same command with `'Machine'` instead of `'User'`, in a PowerShell window opened as administrator.
+- **A key is missing.** Run `uv run pra check-keys`. Add the missing key to `.env`. Without `CJ_API_KEY` there are no supplier products. Without `YOUTUBE_API_KEY` no product can qualify for a list.
+- **YouTube says the daily quota is exceeded.** Wait until the next day. Do not start two runs on one day.
+- **Mercado Livre stops working after about 6 months.** The Mercado Livre sign-in has expired. It also expires after 4 months without use, or when you change your Mercado Livre password or the app's Secret Key. Run `uv run pra ml-auth` again.
+- **The PC was off on Sunday.** The run should start soon after you turn the PC on and sign in. If it does not, run `scripts\run_now.ps1`.
+- **"uv was not found".** Install uv (setup step 1), open a new PowerShell window, and run `scripts\register_task.ps1` again.
+- **You moved the project folder or reinstalled uv.** Run `scripts\register_task.ps1` again.
+
+## Claude plan usage
+
+Runs use your Claude Pro plan's usage: the same 5-hour limit and weekly limit as your own Claude chats. There is no API bill. If a run reaches a limit, it pauses with exit code 75 and goes on later. To see how much a run uses, type `/usage` in Claude Code before and after a run. If one run uses too much of your weekly limit, lower `deep_dives` and `web_searches` under `[caps]` in `config/settings.toml`.
+
+## Where things are
+
+- `reports/`: the weekly reports.
+- `data/`: the agent's database, logs and saved sign-ins. Do not share this folder.
+- `config/`: your settings and competitor stores.
+- `.env`: your keys.
+- `scripts/`: `register_task.ps1` (weekly run) and `run_now.ps1` (run now).
