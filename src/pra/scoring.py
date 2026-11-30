@@ -5,10 +5,11 @@ Every sub-score is 0-10 and clamped. Formulas (shown in the report's score break
 - demand: durable_quarters = YouTube quarters with at least 3 videos;
   growth = Q0 / max(mean(Q1..Q3), 1).
   demand = 6 * durable_quarters / 4 + 4 * min(growth / 2, 1), plus 1 if Mercado Livre
-  sold >= 100. No YouTube lookup (quarters None) means durable_quarters = 0 and growth = 0.
-  YouTube counts stop at 50 (one search page), so a count of 50 means "50 or more".
-  Growth is then only what the capped counts prove: Q0 / mean(Q1..Q3) when only Q0 is
-  capped (a lower bound), and 0 when an older quarter is capped ("growth unmeasurable").
+  sold >= 100, plus 1 if the product passed the filters in at least 4 earlier completed
+  weekly runs (own history). No YouTube lookup (quarters None) means durable_quarters = 0
+  and growth = 0. Own history never puts a product in a list by itself.
+  A quarter's value is its relevant videos; sources/youtube.py scales a full result page
+  to videos per 90 days, so a value can pass 50 and is used like any other.
 - economics: 10 * (margin - 0.3) / 0.4, capped at 5 when the price is the fallback
   (no competitor price found).
 - competition: 10 - competitor store count.
@@ -32,7 +33,7 @@ PriceSource = Literal["competitor_median", "fallback"]
 W_DEMAND, W_ECONOMICS, W_COMPETITION, W_SUPPLIER, W_RISK = 30, 25, 15, 15, 15
 
 DURABLE_MIN_COUNT = 3  # videos in a quarter for it to count as steady demand
-YOUTUBE_COUNT_CAP = 50  # sources/youtube.py counts one search.list page (maxResults=50)
+HISTORY_MIN_WEEKS = 4  # earlier completed weekly runs a product passed the filters in, for the history point
 EMERGING_DAYS = 90
 EMERGING_MIN_GROWTH = 2.0
 EMERGING_MIN_Q0 = 6
@@ -45,31 +46,15 @@ def _clamp(x: float) -> float:
 
 
 def _youtube(signals: Signals) -> tuple[int, float] | None:
-    """(durable_quarters, growth), or None when YouTube was not looked up.
-
-    growth is the lowest value the counts support. A capped Q0 is at least 50, so
-    Q0 / mean(Q1..Q3) is still a true lower bound. A capped older quarter has no upper
-    bound, so growth could be anything down to 0, and 0 is used.
-    """
+    """(durable_quarters, growth), or None when YouTube was not looked up."""
     q = signals.youtube_quarters
     if not q:
         return None
     durable = sum(1 for c in q[:4] if c >= DURABLE_MIN_COUNT)
     older = q[1:4]
-    if any(c == YOUTUBE_COUNT_CAP for c in older):
-        return durable, 0.0
     mean_older = sum(older) / len(older) if older else 0.0
     growth = q[0] / max(mean_older, 1.0)
     return durable, growth
-
-
-def youtube_capped(signals: Signals) -> bool:
-    """True when a quarter count hit the 50-result cap, so growth is a bound, not a measure.
-
-    The report and run summary can show "growth unmeasurable" for such products.
-    """
-    q = signals.youtube_quarters or []
-    return any(c == YOUTUBE_COUNT_CAP for c in q[:4])
 
 
 def _check_price_source(price_source: object) -> None:
@@ -89,6 +74,8 @@ def demand_score(signals: Signals) -> float:
     durable, growth = _youtube(signals) or (0, 0.0)
     score = 6 * durable / 4 + 4 * min(growth / 2, 1.0)
     if signals.ml_sold is not None and signals.ml_sold >= 100:
+        score += 1
+    if signals.history_weeks is not None and signals.history_weeks >= HISTORY_MIN_WEEKS:
         score += 1
     return _clamp(score)
 

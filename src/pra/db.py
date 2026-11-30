@@ -250,6 +250,25 @@ def done_ids(conn: sqlite3.Connection, run_id: int, stage: str) -> set[str]:
     return {item_id for (item_id,) in rows}
 
 
+# The stage under which pipeline.py saves the items that passed the hard filters, and only those.
+PASSED_STAGE = "signals"
+
+
+def history_weeks(conn: sqlite3.Connection, run_id: int, item_id: str) -> int:
+    """Earlier completed runs in which this item passed the hard filters: its own history.
+
+    Counts distinct runs with a lower id than `run_id` and status 'done' whose PASSED_STAGE
+    checkpoint holds `item_id` ("candidate.id:country", so each country has its own history).
+    Runs are weekly, so this is the number of weeks. Unfinished, failed and later runs do not count.
+    """
+    (count,) = conn.execute(
+        "SELECT COUNT(DISTINCT runs.id) FROM runs JOIN stage_items ON stage_items.run_id = runs.id "
+        "WHERE runs.id < ? AND runs.status = 'done' AND stage_items.stage = ? AND stage_items.item_id = ?",
+        (run_id, PASSED_STAGE, item_id),
+    ).fetchone()
+    return count
+
+
 # --- picks and snapshots ---
 
 def save_pick(conn: sqlite3.Connection, run_id: int, pick: Pick) -> int:

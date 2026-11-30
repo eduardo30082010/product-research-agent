@@ -178,3 +178,32 @@ async def test_normalize_usage_limit_propagates():
     ctx = make_ctx([UsageLimitSignal()])
     with pytest.raises(UsageLimitError):
         await normalize(ctx, [lead("Yoga block", "https://example.com/block")])
+
+
+# --- review finding M1: a wrong-shaped reply is not an empty grouping ---
+
+
+async def test_normalize_wrong_shaped_reply_is_repaired_then_recorded():
+    """A reply without "products" must not read as "no products": one repair call, then an error line."""
+    leads = [lead(f"Storage bin {i:02d}", f"https://example.com/bin/{i}") for i in range(3)]
+    ctx = make_ctx([json.dumps({"groupz": []}), json.dumps({"groups": [group("Storage Bin", [0, 1, 2])]})])
+
+    out = await normalize(ctx, leads)
+
+    assert out == []
+    assert ctx.llm.raw.calls == 2
+    assert "Field required" in ctx.llm.raw.prompts[1]  # the repair call names the missing key
+    assert len(ctx.errors) == 1 and "3 leads skipped" in ctx.errors[0]
+
+
+async def test_normalize_uses_the_repaired_reply():
+    leads = [lead(f"Storage bin {i:02d}", f"https://example.com/bin/{i}") for i in range(3)]
+    ctx = make_ctx([
+        json.dumps({"groupz": [group("Storage Bin", [0, 1, 2])]}),
+        groups(group("Stackable Storage Bin", [0, 1, 2])),
+    ])
+
+    out = await normalize(ctx, leads)
+
+    assert [c.name for c in out] == ["Stackable Storage Bin"]
+    assert ctx.llm.raw.calls == 2 and ctx.errors == []

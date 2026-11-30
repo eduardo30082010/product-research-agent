@@ -348,6 +348,35 @@ async def test_invalid_web_reply_is_recorded(tmp_path, shopify):
     assert len(ctx.errors) == 1 and "web" in ctx.errors[0]
 
 
+FOAM = {"name": "Foam roller", "url": "https://www.tiktok.com/discover/foam-roller", "category": "fitness"}
+FLASK = {"name": "Garrafa térmica", "url": "https://www.mercadolivre.com.br/mais-vendidos", "category": "home"}
+
+
+async def test_wrong_shaped_web_reply_is_repaired_then_recorded(tmp_path, shopify):
+    """A reply without "us" and "br" must not read as "nothing found": one repair call, then an error line."""
+    cj = FakeCJ({"storage": [offer("p1", "Stackable storage bin")]})
+    ctx = make_ctx(replies=[(json.dumps({"products": [FOAM]}), 2), json.dumps({"US": {"products": [FOAM]}})], cj=cj)
+
+    leads = await collect(ctx, stores_path=tmp_path / "stores.toml")
+
+    assert [l.title for l in leads] == ["Stackable storage bin"]
+    raw = ctx.llm.raw
+    assert raw.calls == 2 and raw.tools[1] == []  # one repair call, with no tools
+    assert "Field required" in raw.prompts[1]  # it names the missing keys
+    assert len(ctx.errors) == 1 and "web" in ctx.errors[0]
+
+
+async def test_web_reply_missing_a_country_is_repaired(tmp_path, shopify):
+    partial = json.dumps({"us": {"products": [FOAM], "stores": []}})
+    ctx = make_ctx(replies=[(partial, 2), web_reply(us=[FOAM], br=[FLASK])])
+
+    leads = await collect(ctx, stores_path=tmp_path / "stores.toml")
+
+    web = {(l.title, l.country) for l in leads if l.source.provider == "web"}
+    assert web == {("Foam roller", "US"), ("Garrafa térmica", "BR")}
+    assert ctx.llm.raw.calls == 2 and ctx.errors == []
+
+
 async def test_usage_limit_propagates_before_other_sources(tmp_path, shopify):
     cj = FakeCJ({"storage": [offer("p1", "Stackable storage bin")]})
     ctx = make_ctx(replies=[UsageLimitSignal()], cj=cj)

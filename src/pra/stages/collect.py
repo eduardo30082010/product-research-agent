@@ -78,8 +78,10 @@ class WebCountry(BaseModel):
 
 
 class WebReply(BaseModel):
-    us: WebCountry = Field(default_factory=WebCountry)
-    br: WebCountry = Field(default_factory=WebCountry)
+    """Both countries are required: a reply without them gets the repair call, not an empty result."""
+
+    us: WebCountry
+    br: WebCountry
 
 
 def _web_prompt(left: int, allowance: int) -> str:

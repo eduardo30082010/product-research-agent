@@ -942,11 +942,16 @@ async def _youtube(ctx: Ctx, passing: list[Screened]) -> dict[str, list[int] | N
 
 
 async def _signals(ctx: Ctx, passing: list[Screened], look: _Lookups) -> list[ShortlistItem]:
+    from pra.scoring import HISTORY_MIN_WEEKS
+
     counts = await _youtube(ctx, passing)
     out: list[ShortlistItem] = []
     for it in passing:
         c = it.candidate
         quarters = counts.get(c.id)
+        # Own history: earlier completed weekly runs in which this product passed the filters in
+        # this country. It adds a source and a demand point, never a list place by itself.
+        weeks = db.history_weeks(ctx.conn, ctx.run_id, db.item_id_of(it))
         extra: list[Evidence] = []
         read = await _catalogs(ctx, it.country.lower(), look, "signals")
         # The shared definition with stages.track: a listing that names the product, or one the
@@ -972,12 +977,15 @@ async def _signals(ctx: Ctx, passing: list[Screened], look: _Lookups) -> list[Sh
             providers.add("mercadolivre")
         if any(e.provider == "web" for e in c.sources):
             providers.add("web")
+        if weeks >= HISTORY_MIN_WEEKS:
+            providers.add("history")
         signals = Signals(
             youtube_quarters=quarters,
             store_count=store_count,
             ml_sold=sum(sold) if sold else None,
             first_seen=youtube_first_seen(quarters, ctx.today),
             providers=providers,
+            history_weeks=weeks,
         )
         out.append(ShortlistItem(candidate=_with_evidence(c, extra), country=it.country, offer=it.offer,
                                  freight=it.freight, economics=it.economics, signals=signals,
