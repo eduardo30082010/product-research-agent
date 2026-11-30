@@ -294,3 +294,117 @@ async def test_empty_shortlist_makes_no_call(tmp_path):
     ctx = make_ctx(tmp_path, [])
     assert await research(ctx, []) == []
     assert ctx.llm.raw.calls == 0 and ctx.errors == []
+
+
+# --- review fixes: failed calls and the search budget on resume -----------------
+
+class RaisingRaw(FakeRaw):
+    """FakeRaw that raises a queued exception instance instead of replying."""
+
+    async def __call__(self, prompt, *, model, tools, max_turns):
+        out = await super().__call__(prompt, model=model, tools=tools, max_turns=max_turns)
+        if isinstance(out[0], BaseException):
+            raise out[0]
+        return out
+
+
+def max_turns_error(detail="Reached maximum number of turns (8)"):
+    from claude_agent_sdk import ResultError
+
+    return ResultError(
+        f"Claude Code returned an error result: {detail}",
+        data={"type": "result", "subtype": "error_max_turns", "is_error": True,
+              "errors": [detail]},
+        exit_code=1,
+    )
+
+
+@pytest.mark.parametrize("error", [
+    max_turns_error(),
+    TimeoutError("API Error: 529 overloaded"),
+], ids=["max-turns", "api-error"])
+async def test_failed_call_is_stored_as_research_failed_and_run_continues(tmp_path, error):
+    a, b = item("a" * 12, "Item A"), item("b" * 12, "Item B")
+    ctx = make_ctx(tmp_path, [], searches_left=10)
+    ctx.llm = ClaudeLLM(raw=RaisingRaw([error, reply(demand="second result")]))
+
+    out = await research(ctx, [a, b])
+
+    assert ctx.llm.raw.calls == 2
+    assert out[0].research == Research(risk_flags=["research failed"])
+    assert out[1].research.demand_summary == "second result"
+    assert db.load_items(ctx.conn, ctx.run_id, "research", Researched) == out
+    assert db.done_ids(ctx.conn, ctx.run_id, "research") == {"aaaaaaaaaaaa:US", "bbbbbbbbbbbb:US"}
+    (line,) = [e for e in ctx.errors if "Item A" in e]
+    assert "(US)" in line and type(error).__name__ in line and "research failed" in line
+    # The failed call's real spend is unknown, so it is charged its full share (10 // 2).
+    assert "5 web searches left" in ctx.llm.raw.prompts[1]
+    assert ctx.searches_left == 5
+
+
+async def test_failed_call_error_line_is_redacted(tmp_path, monkeypatch):
+    monkeypatch.setenv("CJ_API_KEY", "cj-secret-value-123")
+    a = item("a" * 12, "Item A")
+    ctx = make_ctx(tmp_path, [])
+    ctx.llm = ClaudeLLM(raw=RaisingRaw([RuntimeError("bad call with cj-secret-value-123")]))
+
+    await research(ctx, [a])
+
+    assert ctx.errors and all("cj-secret-value-123" not in e for e in ctx.errors)
+
+
+async def test_prompt_states_turn_limit_and_final_json(tmp_path):
+    a = item("a" * 12, "Item A")
+    ctx = make_ctx(tmp_path, [reply()])
+
+    await research(ctx, [a])
+
+    prompt = ctx.llm.raw.prompts[0].lower()
+    assert "at most 8 turns" in prompt
+    assert "turn 7" in prompt and "json" in prompt
+
+
+async def test_resume_keeps_search_budget_spent_before_pause(tmp_path):
+    a, b, c = item("a" * 12, "Item A"), item("b" * 12, "Item B"), item("c" * 12, "Item C")
+    # Collect already spent 6 of 40; research spends 30 on item A, then the plan limit hits.
+    ctx = make_ctx(tmp_path, [(reply(), 30), UsageLimitSignal()], searches_left=34)
+    with pytest.raises(UsageLimitError):
+        await research(ctx, [a, b, c])
+    assert ctx.searches_left == 4
+
+    # The resumed process builds a fresh Ctx, whose budget defaults to 40.
+    ctx2 = make_ctx(tmp_path, [(reply(), 1), reply()], conn=ctx.conn, run_id=ctx.run_id)
+    assert ctx2.searches_left == 40
+    await research(ctx2, [a, b, c])
+
+    first, second = ctx2.llm.raw.prompts
+    assert "Item B" in first and "4 web searches left" in first and "at most 2" in first
+    assert "Item C" in second and "3 web searches left" in second
+    assert ctx2.searches_left == 3
+
+
+async def test_resume_never_raises_a_lower_budget(tmp_path):
+    a, b = item("a" * 12, "Item A"), item("b" * 12, "Item B")
+    ctx = make_ctx(tmp_path, [(reply(), 6), UsageLimitSignal()], searches_left=10)
+    with pytest.raises(UsageLimitError):
+        await research(ctx, [a, b])
+
+    ctx2 = make_ctx(tmp_path, [reply()], searches_left=2, conn=ctx.conn, run_id=ctx.run_id)
+    await research(ctx2, [a, b])
+
+    assert "2 web searches left" in ctx2.llm.raw.prompts[0]
+
+
+async def test_resume_with_budget_used_up_starts_nothing(tmp_path):
+    a, b = item("a" * 12, "Item A"), item("b" * 12, "Item B")
+    ctx = make_ctx(tmp_path, [(reply(), 5)], searches_left=5)
+    await research(ctx, [a, b])  # item B not started: budget used up
+    assert ctx.llm.raw.calls == 1
+
+    ctx2 = make_ctx(tmp_path, [], conn=ctx.conn, run_id=ctx.run_id)
+    out = await research(ctx2, [a, b])
+
+    assert ctx2.llm.raw.calls == 0
+    assert [r.item.candidate.id for r in out] == ["a" * 12]
+    assert ctx2.searches_left == 0
+    assert any("search" in e.lower() for e in ctx2.errors)
