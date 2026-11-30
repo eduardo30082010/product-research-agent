@@ -738,6 +738,15 @@ async def _supply(ctx: Ctx, c: Candidate, calls: _CJCalls) -> Supply:
     offer = _best_offer(c, offers) if offers else None
     if offer is None:
         return Supply(id=c.id)
+    if not offer.stock_by_country:
+        # Live CJ product details carry "inventories": null, so search offers arrive with no
+        # stock; only the stock lookup knows it. Ask once, for the offer actually used.
+        try:
+            offer = offer.model_copy(update={"stock_by_country": await ctx.cj.stock(offer.cj_vid)})
+            calls.answered()
+        except SourceError as e:
+            calls.failed()
+            ctx.errors.append(f"filter: CJ stock for {c.name!r} failed: {e}")
     freight: dict[str, Freight | None] = {}
     for country in COUNTRIES:
         try:

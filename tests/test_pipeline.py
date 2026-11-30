@@ -230,8 +230,12 @@ DECOY = SupplierOffer(cj_pid="P-decoy", cj_vid="V-decoy", title="Garden Gnome St
 
 class FakeCJ:
     def __init__(self, *, forbid=False, no_offers=False, search_error=None, freight_error=None, freight_boom=None,
-                 decoy_only=(), name_misses=(), down=False, fail_for=()):
+                 decoy_only=(), name_misses=(), down=False, fail_for=(), stockless_offers=False):
         self.forbid = forbid
+        # Live CJ: product/query variants carry "inventories": null, so offers come back with no
+        # stock; only product/stock/queryByVid knows it.
+        self.stockless_offers = stockless_offers
+        self.stock_calls: list[str] = []
         self.no_offers = no_offers
         self.decoy_only = set(decoy_only)  # products whose CJ search finds only an unrelated product
         self.name_misses = {n.lower() for n in name_misses}  # products a search for the bare name does not find
@@ -257,7 +261,10 @@ class FakeCJ:
             if name.lower() in keyword.lower() and spec["weight"] is not None:
                 if name in self.decoy_only:
                     return [DECOY]
-                return [DECOY, make_offer(name, spec["weight"])]  # best title match is second
+                offers = [DECOY, make_offer(name, spec["weight"])]  # best title match is second
+                if self.stockless_offers:
+                    offers = [o.model_copy(update={"stock_by_country": {}}) for o in offers]
+                return offers
         return []
 
     async def freight(self, vid, country, *, stock=None):
@@ -271,6 +278,7 @@ class FakeCJ:
         return Freight(country=country, cost_usd=6.0, days_max=9, ships_from="CN")
 
     async def stock(self, vid):
+        self.stock_calls.append(vid)
         return {"CN": 1500}
 
 
@@ -1293,3 +1301,18 @@ def test_cli_run_exits_with_pipeline_code(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         cli.main(["run"])
     assert exc.value.code == 75
+
+
+async def test_offers_without_stock_get_it_from_the_stock_lookup(tmp_path, web):
+    """Live CJ product details have no inventories, so every offer arrives with empty stock.
+    The pipeline must ask CJ's stock lookup for the offer it uses (once per product, not per
+    search result) instead of rejecting every product as 'missing data'."""
+    llm, cj, ml = FakeClaude(), FakeCJ(stockless_offers=True), FakeML()
+    assert await run_once(tmp_path, llm, cj, ml) == 0
+    conn = open_db(tmp_path)
+    picks = picks_by_name(conn)
+    assert ("Posture Corrector", "US") in picks and ("Cable Organizer", "BR") in picks
+    assert picks[("Posture Corrector", "US")]["offer"]["stock_by_country"] == {"CN": 1500}
+    assert "missing data" not in report_md(tmp_path)
+    assert len(cj.stock_calls) == len(set(cj.stock_calls))  # one lookup per offer used
+    assert "V-decoy" not in cj.stock_calls  # never for a search result that was not chosen
