@@ -109,6 +109,14 @@ tr.strong th, tr.strong td { font-weight: 700; }
           {% endfor %}
         </table>
       </div>
+      {% if p.price_pages %}
+      <h5>Competitor prices behind the selling price</h5>
+      <ul class="evidence">
+        {% for c in p.price_pages %}
+        <li>{{ c.price }}: {% if c.href %}<a href="{{ c.href }}" rel="noopener noreferrer">{{ c.url }}</a>{% else %}{{ c.url }}{% endif %} · {{ c.title }} (retrieved {{ c.retrieved }})</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
       <h5>Top risks</h5>
       {% if p.risks %}
       <ul class="risks">
@@ -163,6 +171,13 @@ tr.strong th, tr.strong td { font-weight: 700; }
     <tr><td class="sub">· {{ reason }}</td><td class="num">{{ n }}</td></tr>
     {% endfor %}
     <tr><th>Deep dives</th><td class="num">{{ summary.deep_dives }}</td></tr>
+    {% if summary.web_prices %}
+    <tr><th>Competitor prices from public pages</th><td>{{ summary.web_prices }}</td></tr>
+    {% endif %}
+    <tr><th>Dropped at repricing</th><td class="num">{{ summary.repriced_out_total }}</td></tr>
+    {% for reason, n in summary.repriced_out %}
+    <tr><td class="sub">· {{ reason }}</td><td class="num">{{ n }}</td></tr>
+    {% endfor %}
     <tr><th>Web searches used</th><td class="num">{{ summary.searches }}</td></tr>
     <tr><th>Claude usage</th><td class="num">{% if not summary.usage %}none recorded{% endif %}</td></tr>
     {% for line in summary.usage %}

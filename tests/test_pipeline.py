@@ -20,7 +20,7 @@ import pytest
 from pra import db, pipeline
 from pra.config import Caps, ConfigError, Settings
 from pra.http import SourceError
-from pra.llm import ClaudeLLM, PlanAuthError, UsageLimitError
+from pra.llm import ClaudeLLM, PlanAuthError, ToolResult, UsageLimitError
 from pra.models import Candidate, Evidence, Freight, MLItem, StoreItem, SupplierOffer
 from pra.sources.cj import CJClient
 from pra.sources.mercadolivre import MLClient
@@ -99,10 +99,14 @@ class FakeClaude:
     also_match[name]. match="silent" answers the title match for no product, match="invalid" gives
     no valid reply. Like ClaudeLLM, `usage` adds up calls and tokens per model (100 in, 10 out and
     1,000 read from cache per call).
+
+    `prices` maps (product, country) to the (price, url, currency) rows research answers when it is
+    asked for competitor prices. The web tools "returned" each of them, except a row with a 4th
+    value: that is the page text they returned instead.
     """
 
     def __init__(self, *, limits=None, forbid=(), excluded=("Yoga Mat",), match="normal", also_match=None,
-                 boom=None, fail=(), reject=()):
+                 boom=None, fail=(), reject=(), prices=None):
         self.limits = dict(limits or {})
         self.forbid = set(forbid)
         self.excluded = set(excluded)
@@ -117,9 +121,15 @@ class FakeClaude:
         self.checked: list[str] = []  # products the exclusion check answered
         self.errors: list[str] = []
         self.usage: dict[str, dict[str, int]] = {}
+        self.prices = dict(prices or {})
+        self.priced: list[tuple[str, str]] = []  # products research was asked competitor prices for
+        self.criticised: list[tuple[str, str]] = []  # products the critic was asked about
+        self.last_tool_results: list[ToolResult] = []
 
     async def ask_json(self, prompt, schema, *, model, tools=None, max_turns=1):
-        name = schema.__name__
+        name = schema.__name__.removeprefix("Priced")  # the research reply that also asks for prices
+        self.last_tool_results = []
+        asks_prices = schema.__name__ != name
         self.calls.append(name)
         self.models.append((name, model))
         if name in self.forbid:
@@ -143,6 +153,8 @@ class FakeClaude:
         data, used = result if isinstance(result, tuple) else (result, 0)
         if data is None:  # what ClaudeLLM returns after a failed repair retry
             return None, used
+        if asks_prices:
+            data = {**data, "competitor_prices": self._competitor_prices()}
         return schema.model_validate(data), used
 
     def _WebReply(self, prompt):
@@ -198,7 +210,16 @@ class FakeClaude:
             "sources": [{"url": f"https://reviews.example.com/{slug(facts['name'])}", "note": "reviews"}],
         }, 2
 
+    def _competitor_prices(self):
+        product = self.researched[-1]
+        self.priced.append(product)
+        rows = self.prices.get(product, [])
+        self.last_tool_results = [
+            ToolResult(text=row[3] if len(row) > 3 else f"{row[2]} {row[0]:.2f}", url=row[1]) for row in rows]
+        return [{"price": row[0], "url": row[1], "currency": row[2], "title": f"{product[0]} listing"} for row in rows]
+
     def _CriticReply(self, prompt):
+        self.criticised = [(r["name"], r["country"]) for r in block(prompt, "products")]
         return {"verdicts": [{"candidate_id": r["candidate_id"], "country": r["country"],
                               "case_against": "Crowded.", "keep": r["name"] not in self.reject,
                               "reason": ("Too many look-alike listings." if r["name"] in self.reject
@@ -1316,3 +1337,170 @@ async def test_offers_without_stock_get_it_from_the_stock_lookup(tmp_path, web):
     assert "missing data" not in report_md(tmp_path)
     assert len(cj.stock_calls) == len(set(cj.stock_calls))  # one lookup per offer used
     assert "V-decoy" not in cj.stock_calls  # never for a search result that was not chosen
+
+
+# --- competitor prices from public pages (owner decision 2026-12-02) ---------------------
+
+NO_STORES = {"us": [], "br": []}  # no competitor store and no Mercado Livre: every price is an estimate
+POSTURE_US, POSTURE_BR = ("Posture Corrector", "US"), ("Posture Corrector", "BR")
+CABLE_US, CABLE_BR = ("Cable Organizer", "US"), ("Cable Organizer", "BR")
+US_PRICES = [(45.0, "https://www.shop-a.com/p", "USD"), (49.0, "https://shop-b.com/p", "USD")]
+BR_PRICES = [(350.0, "https://loja-a.com.br/p", "BRL"), (360.0, "https://loja-b.com.br/p", "BRL")]
+
+
+async def run_unpriced(tmp_path, llm, **kw):
+    return await run_once(tmp_path, llm, FakeCJ(), None, stores=NO_STORES, **kw)
+
+
+async def test_items_without_a_price_are_researched_and_confirmed_prices_make_proven_picks(tmp_path, web):
+    llm = FakeClaude(prices={POSTURE_US: US_PRICES, POSTURE_BR: BR_PRICES})
+    assert await run_unpriced(tmp_path, llm) == 0
+
+    # The posture corrector would be Proven with a competitor price, so it is shortlisted too.
+    assert sorted(llm.researched) == sorted([POSTURE_US, POSTURE_BR, CABLE_US, CABLE_BR])
+    assert sorted(llm.priced) == sorted(llm.researched)
+    conn = open_db(tmp_path)
+    picks = picks_by_name(conn)
+    assert {k: (p["list_name"], p["economics"]["price_source"]) for k, p in picks.items()} == {
+        POSTURE_US: ("proven", "competitor_median"), POSTURE_BR: ("proven", "competitor_median"),
+        CABLE_US: ("emerging", "fallback"), CABLE_BR: ("emerging", "fallback")}
+    us, br = picks[POSTURE_US], picks[POSTURE_BR]
+    assert us["economics"]["price"] == 47.0 and br["economics"]["price"] == 355.0
+    # 8.00 product + 6.00 shipping + 2.40 duty, plus 9% fees and returns on the confirmed price
+    assert us["economics"]["margin"] == pytest.approx(1 - 16.4 / 47.0 - 0.09)
+    assert us["ad_test"]["pass_rule"].startswith("Pass if cost per purchase ≤ $26.37")
+    assert us["confidence"] != "low" and picks[CABLE_US]["confidence"] == "low"
+    # Price pages are evidence for the price; they do not add an independent source by themselves.
+    assert set(us["signals"]["providers"]) == {"cj", "youtube", "web"}
+
+    md = report_md(tmp_path)
+    assert "median of 2 competitor prices found on public pages" in md
+    assert "estimated: 3 x cost" in md
+    for _, url, _ in US_PRICES + BR_PRICES:
+        assert url in md
+    for line in ("- Qualified for a list: 2", "- Would qualify with a confirmed competitor price: 2",
+                 "- Shortlisted: 4", "- Researched: 4", "- Priced from public pages: 2", "- Dropped at repricing: 0",
+                 "- Kept by the critic: 4", "- Picked: 4"):
+        assert line in md.splitlines(), line
+    assert "- Competitor prices from public pages: 4 accepted, 0 rejected" in md.splitlines()
+    assert "Web searches used: 11" in md  # the same two searches per deep dive as before
+
+
+async def test_prices_from_one_site_or_invented_prices_confirm_nothing(tmp_path, web):
+    one_site = [(45.0, "https://www.shop-a.com/p", "USD"), (49.0, "https://eu.shop-a.com/q", "USD")]
+    invented = [(350.0, "https://loja-a.com.br/p", "BRL"), (360.0, "https://loja-b.com.br/p", "BRL", "R$ 1.360,00")]
+    llm = FakeClaude(prices={POSTURE_US: one_site, POSTURE_BR: invented})
+    assert await run_unpriced(tmp_path, llm) == 0
+
+    assert sorted(llm.criticised) == sorted([CABLE_US, CABLE_BR])  # Opus is not asked about dropped items
+    conn = open_db(tmp_path)
+    assert set(picks_by_name(conn)) == {CABLE_US, CABLE_BR}
+    md = report_md(tmp_path)
+    for country in ("US", "BR"):
+        assert (f"| Posture Corrector | {country} | Proven and rising | dropped at repricing | "
+                "no confirmed competitor price |") in md
+    lines = md.splitlines()
+    start = lines.index("- Dropped at repricing: 2")
+    assert lines[start + 1] == "  - no confirmed competitor price: 2"
+    assert ("- Competitor prices from public pages: 3 accepted, 1 rejected (price not on that page: 1)") in lines
+    us_proven = md.split("### Proven and rising", 1)[1].split("### Emerging", 1)[0]
+    assert "1 researched for this list, all dropped at repricing" in us_proven
+    assert "no competitor price was confirmed" in us_proven and "rejected by the critic" not in us_proven
+
+
+async def test_a_repriced_item_that_fails_the_margin_never_reaches_the_critic_or_a_list(tmp_path, web):
+    cheap = [(30.0, "https://shop-a.com/p", "USD"), (32.0, "https://shop-b.com/p", "USD")]
+    llm = FakeClaude(prices={POSTURE_US: cheap, POSTURE_BR: BR_PRICES, CABLE_US: cheap})
+    assert await run_unpriced(tmp_path, llm) == 0
+    assert sorted(llm.criticised) == sorted([POSTURE_BR, CABLE_BR])
+    conn = open_db(tmp_path)
+    assert set(picks_by_name(conn)) == {POSTURE_BR, CABLE_BR}
+    md = report_md(tmp_path)
+    assert "  - margin (at the confirmed competitor price): 2" in md.splitlines()
+    assert ("| Cable Organizer | US | Emerging (higher risk) | dropped at repricing | "
+            "margin (at the confirmed competitor price) |") in md
+    assert "#### " not in md.split("## United States", 1)[1].split("## Brazil", 1)[0]
+
+
+async def test_brazil_item_rejects_dollar_prices(tmp_path, web):
+    dollars = [(45.0, "https://shop-a.com/p", "USD"), (49.0, "https://shop-b.com/p", "USD")]
+    llm = FakeClaude(prices={POSTURE_US: US_PRICES, POSTURE_BR: dollars})
+    assert await run_unpriced(tmp_path, llm) == 0
+    conn = open_db(tmp_path)
+    assert POSTURE_US in picks_by_name(conn) and POSTURE_BR not in picks_by_name(conn)
+    assert "2 rejected (wrong currency: 2)" in report_md(tmp_path)
+
+
+async def test_no_critic_call_when_every_item_was_dropped(tmp_path, web, monkeypatch):
+    monkeypatch.setitem(WORLD, "Cable Organizer", {**WORLD["Cable Organizer"], "youtube": [12, 6, 5, 4]})
+    llm = FakeClaude(forbid={"CriticReply", "ProseReply"})
+    assert await run_unpriced(tmp_path, llm) == 0
+    assert llm.calls.count("ResearchReply") == 4
+    md = report_md(tmp_path)
+    assert "- Dropped at repricing: 4" in md.splitlines()
+    assert md.count("2 researched for this list, all dropped at repricing") == 2
+
+
+@pytest.mark.parametrize("limit", ["CriticReply", "ProseReply"])
+async def test_resume_gives_the_same_prices_without_asking_research_again(tmp_path, web, monkeypatch, limit):
+    prices = {POSTURE_US: US_PRICES, POSTURE_BR: [(350.0, "https://loja-a.com.br/p", "BRL")]}
+    other = tmp_path / "uninterrupted"
+    other.mkdir()
+    assert await run_unpriced(other, FakeClaude(prices=prices)) == 0
+    straight = picks_by_name(open_db(other))
+
+    first = FakeClaude(limits={limit: 1}, prices=prices)
+    assert await run_unpriced(tmp_path, first) == 75
+    assert len(first.researched) == 4
+
+    forbid_web(monkeypatch)
+    second = FakeClaude(forbid=BEFORE_RESEARCH | {"ResearchReply"})
+    assert await run_once(tmp_path, second, FakeCJ(forbid=True), None, stores=NO_STORES,
+                          now=NOW + timedelta(hours=5)) == 0
+    assert second.researched == []
+    if limit == "CriticReply":
+        assert sorted(second.criticised) == sorted([POSTURE_US, CABLE_US, CABLE_BR])
+    resumed = picks_by_name(open_db(tmp_path))
+    md = report_md(tmp_path)
+    assert "- Competitor prices from public pages: 3 accepted, 0 rejected" in md.splitlines()
+    assert "| Posture Corrector | BR | Proven and rising | dropped at repricing |" in md
+
+    assert set(resumed) == set(straight) == {POSTURE_US, CABLE_US, CABLE_BR}
+    for key in straight:
+        assert resumed[key]["economics"] == straight[key]["economics"]
+        assert resumed[key]["research"] == straight[key]["research"]
+
+
+async def test_research_checkpoints_from_before_this_feature_still_resume(tmp_path, web):
+    first = FakeClaude(limits={"CriticReply": 1})
+    assert await run_once(tmp_path, first, FakeCJ(), FakeML()) == 75
+    conn = open_db(tmp_path)
+    rows = conn.execute("SELECT seq, json FROM stage_items WHERE stage = 'research'").fetchall()
+    assert len(rows) == 4
+    with conn:
+        for seq, text in rows:
+            old = json.loads(text)
+            del old["research"]["competitor_prices"], old["prices_rejected"]
+            conn.execute("UPDATE stage_items SET json = ? WHERE seq = ?", (json.dumps(old), seq))
+    conn.close()
+    second = FakeClaude(forbid=BEFORE_RESEARCH | {"ResearchReply"})
+    assert await run_once(tmp_path, second, FakeCJ(forbid=True), FakeML(forbid=True),
+                          now=NOW + timedelta(hours=5)) == 0
+    assert len(picks_by_name(open_db(tmp_path))) == 4
+
+
+def test_shortlist_keeps_its_ranking_and_cap_with_provisional_items():
+    from test_reprice import EMERGING, PROVEN, researched
+
+    def entry(name, prescore, **kw):
+        it = researched(**kw).item
+        return it.model_copy(update={"prescore": prescore,
+                                     "candidate": it.candidate.model_copy(update={"id": name, "name": name})})
+
+    faded = PROVEN.model_copy(update={"youtube_quarters": [3, 6, 5, 4]})  # no list at any price
+    scored = [entry("emerging", 50.0, signals=EMERGING), entry("provisional", 70.0, signals=PROVEN),
+              entry("faded", 99.0, signals=faded), entry("priced", 60.0, signals=PROVEN, competitor=[45.0])]
+    ctx = SimpleNamespace(today=TODAY, settings=Settings())
+    assert [it.candidate.name for it in pipeline._shortlist(ctx, scored)] == ["provisional", "priced", "emerging"]
+    ctx.settings = Settings(caps=Caps(deep_dives=2))
+    assert [it.candidate.name for it in pipeline._shortlist(ctx, scored)] == ["provisional", "priced"]
