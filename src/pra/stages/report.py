@@ -288,10 +288,16 @@ def _pick_view(p: Pick, today: date) -> dict:
         ("Return allowance", money(e.returns, cur)),
         ("Landed cost", money(e.landed_cost, cur)),
     ]
-    if e.price_source == "competitor_median":
+    # Research is asked for prices only when no store or marketplace gave one, so with a competitor
+    # median these pages are what the median was computed from.
+    pages = p.research.competitor_prices if e.price_source == "competitor_median" else []
+    if pages:
+        price_note = f"median of {_count(len(pages))} competitor prices found on public pages, listed below"
+    elif e.price_source == "competitor_median":
         price_note = "median competitor price; see evidence links"
     else:
-        price_note = "no competitor price found; estimated from costs, so unit economics is capped"
+        price_note = ("estimated: 3 x cost (product, shipping and taxes), because no competitor price is "
+                      "confirmed; unit economics is capped")
     s, sig = p.score, p.signals
     weight = f"{_num(p.offer.weight_kg, 2)} kg" if _is_number(p.offer.weight_kg) else UNKNOWN
     return {
@@ -306,6 +312,13 @@ def _pick_view(p: Pick, today: date) -> dict:
         "supplier_retrieved": _supplier_retrieved(p, today),
         "price": money(e.price, cur),
         "price_note": price_note,
+        "price_pages": [{
+            "price": money(c.price, c.currency),
+            "title": _text(c.title),
+            "url": c.url,
+            "href": _safe_url(c.url),
+            "retrieved": _date(c.retrieved),
+        } for c in pages],
         "costs": costs,
         "profit": money(e.contribution, cur),
         "margin": _pct(e.margin),
@@ -339,22 +352,32 @@ def _pick_view(p: Pick, today: date) -> dict:
     }
 
 
-def _list_note(n: int, list_key: str, country: str, limit: int, researched: int = 0, kept: int = 0) -> list[str]:
+def _list_note(n: int, list_key: str, country: str, limit: int, researched: int = 0, kept: int = 0,
+               dropped: int = 0) -> list[str]:
     """The note on a list with fewer than `limit` picks: why it is short.
 
     `researched` is how many products were researched for this list, `kept` how many of them the
-    critic kept. A list the critic emptied says so, without blaming missing evidence; the
-    missing-evidence lines appear only when fewer products than the list holds got that far.
+    critic kept, `dropped` how many repricing dropped before the critic. A list that repricing or the
+    critic emptied says so, without blaming missing evidence; the missing-evidence lines appear only
+    when fewer products than the list holds got that far.
     """
     if n >= limit:
         return []
-    rejected = researched - kept
+    rejected = researched - kept - dropped
+    causes = [f"{count} {what}" for count, what in ((dropped, "dropped at repricing"),
+                                                    (rejected, "rejected by the critic")) if count > 0]
     if researched and not kept and not n:
-        return [f"{researched} researched for this list, all rejected by the critic (reasons below)."]
+        if not dropped:
+            return [f"{researched} researched for this list, all rejected by the critic (reasons below)."]
+        if not rejected:
+            return [f"{researched} researched for this list, all dropped at repricing: no competitor price was "
+                    "confirmed on public pages, or the product failed the filters at the confirmed price "
+                    "(reasons below)."]
+        return [f"{researched} researched for this list: {', '.join(causes)} (reasons below)."]
     word = "product" if n == 1 else "products"
-    if rejected > 0:
+    if causes:
         lines = [f"Only {n} {word} met the evidence bar and passed the critic this week: {researched} "
-                 f"researched for this list, {rejected} rejected by the critic (reasons below)."]
+                 f"researched for this list, {', '.join(causes)} (reasons below)."]
     else:
         lines = [f"Only {n} {word} met the evidence bar this week."]
     if researched < limit:
@@ -408,38 +431,64 @@ FUNNEL = [
     ("passed_filters", "Passed the filters (product and country pairs)"),
     ("with_youtube", "With YouTube data"),
     ("qualified", "Qualified for a list"),
+    ("provisional", "Would qualify with a confirmed competitor price"),
     ("shortlisted", "Shortlisted"),
     ("researched", "Researched"),
+    ("repriced", "Priced from public pages"),
+    ("repriced_out", "Dropped at repricing"),
     ("kept", "Kept by the critic"),
     ("picked", "Picked"),
 ]
 
 
+def _by_count(counts: dict[str, int]) -> list[tuple[str, int]]:
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _price_check_line(web_prices: Any) -> str | None:
+    """How many competitor prices from public pages passed the evidence check, and why others did not."""
+    if not isinstance(web_prices, dict):
+        return None
+    rejected = web_prices.get("rejected") or {}
+    reasons = f" ({', '.join(f'{reason}: {_count(n)}' for reason, n in _by_count(rejected))})" if rejected else ""
+    return f"{_count(web_prices.get('accepted'))} accepted, {_count(sum(rejected.values()))} rejected{reasons}"
+
+
 def _researched_rows(summary: dict) -> list[dict]:
-    """The researched products, each with its list and the critic's verdict and reason."""
+    """The researched products, each with its list and the critic's verdict and reason, or the reason
+    repricing dropped it before the critic ("dropped")."""
     rows = summary.get("researched")
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def _researched_view(rows: list[dict]) -> list[dict]:
     lists = dict(LISTS)
+
+    def verdict(row: dict) -> str:
+        if row.get("dropped"):
+            return "dropped at repricing"
+        return UNKNOWN if row.get("kept") is None else ("kept" if row["kept"] else "rejected")
+
     return [{
         "name": _text(row.get("name")),
         "country": _text(row.get("country")),
         "list": lists.get(row.get("list_name"), UNKNOWN),
-        "verdict": UNKNOWN if row.get("kept") is None else ("kept" if row["kept"] else "rejected"),
+        "verdict": verdict(row),
         "reason": _text(row.get("reason")),
     } for row in rows]
 
 
 def _summary_view(summary: dict) -> dict:
     filtered = summary.get("filtered_out") or {}
-    rows = sorted(filtered.items(), key=lambda kv: (-kv[1], kv[0]))
+    repriced_out = summary.get("repriced_out") or {}
     funnel = summary.get("funnel")
     view = {
         "collected": _count(summary.get("collected")),
-        "filtered_out": [(reason, _count(n)) for reason, n in rows],
+        "filtered_out": [(reason, _count(n)) for reason, n in _by_count(filtered)],
         "filtered_total": _count(sum(filtered.values())) if filtered else _count(0),
+        "repriced_out": [(reason, _count(n)) for reason, n in _by_count(repriced_out)],
+        "repriced_out_total": _count(sum(repriced_out.values())),
+        "web_prices": _price_check_line(summary.get("web_prices")),
         "deep_dives": _count(summary.get("deep_dives")),
         "searches": _count(summary.get("searches")),
         "usage": _usage_lines(summary.get("usage")),
@@ -472,7 +521,8 @@ def build_view(
                 "title": title,
                 "picks": [_pick_view(p, today) for p in chosen],
                 "note": _list_note(len(chosen), key, code, picks_per_list, researched=len(mine),
-                                   kept=sum(1 for row in mine if row.get("kept"))),
+                                   kept=sum(1 for row in mine if row.get("kept")),
+                                   dropped=sum(1 for row in mine if row.get("dropped"))),
             })
         countries.append({"code": code, "name": name, "currency": currency, "lists": lists})
     return _redact_tree({

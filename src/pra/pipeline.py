@@ -23,9 +23,15 @@ recorded with `db.mark_stage` when it finishes:
               one the title match used for the price), Mercado Livre sold count, providers and the
               pre-score. YouTube lookups stay within the run's cap minus a share kept for the past
               picks stages.track re-checks this run (at most half the cap).
-5. shortlist  items that qualify for a list, the top caps.deep_dives by pre-score.
-6. research   one Sonnet deep dive per item (stages.research saves each one as it returns).
-7. critic     one Opus call (stages.critic).
+5. shortlist  items that qualify for a list, or would with a competitor price (provisional: the list
+              itself is assigned only after research), the top caps.deep_dives by pre-score.
+6. research   one Sonnet deep dive per item (stages.research saves each one as it returns). For an item
+              without a competitor price it also reads prices on public pages, and code keeps only
+              those the web tool results confirm (pricecheck.py).
+7. critic     repricing first, in code (stages.reprice): prices from at least 2 sites replace the
+              cost-based estimate, the hard filters run again, and items that fail or that needed a
+              confirmed price are dropped. Then one Opus call for the rest (stages.critic). Repricing
+              is not a checkpoint: a resumed run computes it again from the research records.
 8. track      kept items become picks (score, confidence, ad test), the top caps.picks_per_list per
               list and country, with Opus prose; then past picks are re-checked (stages.track).
               Tracking runs before the report because the report shows past picks.
@@ -112,8 +118,10 @@ from pra.stages import collect as collect_stage
 from pra.stages import critic as critic_stage
 from pra.stages import normalize as normalize_stage
 from pra.stages import report as report_stage
+from pra.stages import reprice as reprice_stage
 from pra.stages import research as research_stage
 from pra.stages import track as track_stage
+from pra.stages.reprice import Repriced
 from pra.stages.research import Researched, data_json
 from pra.stages.track import lists_product, store_listing, stores_selling, youtube_query
 
@@ -582,11 +590,14 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
         _finish_stage(ctx, "research")
 
     state.stage = "critic"
+    # Pure code on the saved records, so a resumed run gets the same prices. Only what it leaves goes on.
+    repriced = reprice_stage.reprice(ctx, researched)
+    going_on = [r.researched for r in repriced if r.dropped is None]
     if finished("critic"):
         judged = db.load_items(conn, rid, "critic", Judged)
     else:
-        verdicts = await critic_stage.critic(ctx, researched)
-        judged = [Judged(id=db.item_id_of(r.item), verdict=v) for r, v in zip(researched, verdicts)]
+        verdicts = await critic_stage.critic(ctx, going_on)
+        judged = [Judged(id=db.item_id_of(r.item), verdict=v) for r, v in zip(going_on, verdicts)]
         db.save_items(conn, rid, "critic", judged)
         _finish_stage(ctx, "critic")
 
@@ -597,7 +608,7 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
     else:
         picks = db.load_items(conn, rid, PICKS, Pick)  # prose an interrupted process already paid for
         if not picks:
-            picks = await report_stage.write_prose(ctx, _picks(ctx, researched, judged))
+            picks = await report_stage.write_prose(ctx, _picks(ctx, going_on, judged))
             db.save_items(conn, rid, PICKS, picks)
         # This week's picks are not due for tracking (it looks 4 to 12 weeks back), so they are
         # stored after the report below.
@@ -609,7 +620,7 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
     html = out_dir / ctx.today.isoformat() / "report.html"
     if not finished("report"):
         _flush_errors(ctx, "report")
-        summary = _summary(ctx, _Outputs(candidates, screened, scored, shortlist, researched, judged, picks))
+        summary = _summary(ctx, _Outputs(candidates, screened, scored, shortlist, repriced, judged, picks))
         html, _ = report_stage.render(picks, summary, history, out_dir, ctx.today, ctx.settings)
         # Stored once a report shows them, so a run that never reports leaves no picks to track;
         # save_pick is an upsert, so a resumed run that repeats this stores each pick once.
@@ -1140,9 +1151,12 @@ async def _signals(ctx: Ctx, passing: list[Screened], look: _Lookups) -> list[Sh
 
 
 def _shortlist(ctx: Ctx, scored: list[ShortlistItem]) -> list[ShortlistItem]:
-    """Items that qualify for a list, best pre-score first, at most caps.deep_dives across both countries."""
-    listed = [it for it in scored
-              if assign_list(it.signals, ctx.today, price_source=it.economics.price_source) is not None]
+    """Items that qualify for a list, best pre-score first, at most caps.deep_dives across both countries.
+
+    An item without a competitor price is judged as if it had one (provisional): deep research looks
+    for that price, and the list is assigned afterwards with the real price source.
+    """
+    listed = [it for it in scored if _list_with_price(ctx, it) is not None]
     listed.sort(key=lambda it: -it.prescore)
     return listed[: ctx.settings.caps.deep_dives]
 
@@ -1193,35 +1207,49 @@ class _Outputs:
     screened: list[Screened]
     scored: list[ShortlistItem]
     shortlist: list[ShortlistItem]
-    researched: list[Researched]
+    repriced: list[Repriced]  # every researched item, with the reason when repricing dropped it
     judged: list[Judged]
     picks: list[Pick]
 
 
 def _list_of(ctx: Ctx, it: ShortlistItem) -> str | None:
-    """The list an item qualifies for, the same rule the shortlist uses."""
+    """The list an item qualifies for with the price it has, the same rule the picks use."""
     return assign_list(it.signals, ctx.today, price_source=it.economics.price_source)
+
+
+def _list_with_price(ctx: Ctx, it: ShortlistItem) -> str | None:
+    """The list an item qualifies for if its price is, or becomes, a competitor median."""
+    return assign_list(it.signals, ctx.today, price_source="competitor_median")
 
 
 def _summary(ctx: Ctx, out: _Outputs) -> dict:
     """The run summary for the report: counts, the selection funnel, each researched product's
-    critic verdict, Claude usage and errors."""
+    critic verdict or the reason repricing dropped it, Claude usage and errors."""
     saved_fx = db.load_items(ctx.conn, ctx.run_id, FX, FxRate)
     verdicts = {j.id: j.verdict for j in out.judged}
     researched = []
-    for r in out.researched:
-        verdict = verdicts.get(db.item_id_of(r.item))
+    accepted, rejected = 0, Counter()  # competitor prices from public pages
+    for r in out.repriced:
+        it = r.researched.item
+        accepted += len(r.researched.research.competitor_prices)
+        rejected.update(r.researched.prices_rejected)
+        verdict = None if r.dropped else verdicts.get(db.item_id_of(it))
         researched.append({
-            "name": r.item.candidate.name,
-            "country": r.item.country,
-            "list_name": _list_of(ctx, r.item),
+            "name": it.candidate.name,
+            "country": it.country,
+            "list_name": _list_of(ctx, it) or _list_with_price(ctx, it),  # the list it was researched for
             "kept": None if verdict is None else verdict.keep,
-            "reason": None if verdict is None else verdict.reason,
+            "reason": r.dropped or (None if verdict is None else verdict.reason),
+            "dropped": r.dropped is not None,
         })
+    repriced_out = Counter(r.dropped for r in out.repriced if r.dropped)
+    qualified = sum(1 for it in out.scored if _list_of(ctx, it) is not None)
     return {
         "collected": len(out.candidates),
         "filtered_out": dict(Counter(s.reason for s in out.screened if s.reason)),
-        "deep_dives": len(out.researched),
+        "deep_dives": len(researched),
+        "web_prices": {"accepted": accepted, "rejected": dict(rejected)},
+        "repriced_out": dict(repriced_out),
         "searches": ctx.settings.caps.web_searches - ctx.searches_left,
         "errors": list(dict.fromkeys(message for source, message in db.errors_for(ctx.conn, ctx.run_id)
                                      if source != TRACE_SOURCE)),
@@ -1232,9 +1260,12 @@ def _summary(ctx: Ctx, out: _Outputs) -> dict:
             "candidates": len(out.candidates),
             "passed_filters": sum(1 for s in out.screened if s.reason is None),
             "with_youtube": sum(1 for it in out.scored if it.signals.youtube_quarters is not None),
-            "qualified": sum(1 for it in out.scored if _list_of(ctx, it) is not None),
+            "qualified": qualified,
+            "provisional": sum(1 for it in out.scored if _list_with_price(ctx, it) is not None) - qualified,
             "shortlisted": len(out.shortlist),
-            "researched": len(out.researched),
+            "researched": len(researched),
+            "repriced": sum(1 for r in out.repriced if r.repriced),
+            "repriced_out": repriced_out.total(),
             "kept": sum(1 for row in researched if row["kept"]),
             "picked": len(out.picks),
         },

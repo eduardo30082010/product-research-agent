@@ -8,7 +8,8 @@ sign-in or billing problem raises a ConfigError (PlanAuthError for the sign-in),
 cannot fix. Any other failed call (too many turns, an API error after the CLI's own retries, a
 crashed CLI) gives no answer: ask_json returns None, as for an invalid reply, and notes one
 redacted line in ClaudeLLM.errors for the run summary. ClaudeLLM.usage adds up calls and tokens
-per model.
+per model. ClaudeLLM.last_tool_results holds what the web tools returned during the last ask_json
+call, so code can check what the model says it read (pricecheck.py). It is never saved or logged.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -26,6 +28,7 @@ from pra.db import redact
 T = TypeVar("T", bound=BaseModel)
 
 SEARCH_TOOL_NAMES = {"WebSearch", "web_search"}
+WEB_TOOL_NAMES = SEARCH_TOOL_NAMES | {"WebFetch", "web_fetch"}
 USAGE_LIMIT_PATTERN = re.compile(r"usage limit|limit reached|rate.?limit", re.IGNORECASE)
 # Claude Code's words for a missing, expired or refused sign-in.
 SIGN_IN_PATTERN = re.compile(r"not logged in|please run /login|invalid api key|authentication", re.IGNORECASE)
@@ -65,9 +68,19 @@ class PlanAuthError(ConfigError):
         super().__init__(f"{head}{f' (it said: {said})' if said else ''}. {SIGN_IN_STEPS}")
 
 
+@dataclass(frozen=True)
+class ToolResult:
+    """What one web tool call returned, or one hit of a search that returns its hits separately."""
+
+    text: str
+    url: str | None = None  # the one page the text came from; None when the text names its pages itself
+    asked: str = ""  # the model's own words in the tool call (search query or fetch prompt)
+
+
 class RawCall(Protocol):
-    """One model call. A raw call may also set `last_usage` (the call's token usage dict, or None)
-    and `last_searches` (web searches used so far, also when it raises) on itself."""
+    """One model call. A raw call may also set `last_usage` (the call's token usage dict, or None),
+    `last_searches` (web searches used so far, also when it raises) and `last_tool_results` (a
+    ToolResult list: what the web tools returned) on itself."""
 
     async def __call__(
         self, prompt: str, *, model: str, tools: list[str], max_turns: int
@@ -143,18 +156,69 @@ def _error_texts(error: BaseException) -> list[str]:
     return texts
 
 
+_TEXT_KEYS = ("title", "text", "snippet", "data", "content", "source")  # where tool results hold readable text
+
+
+def _strings(value: Any) -> list[str]:
+    """The readable text in a tool result's content: not encoded files, and nothing of an error block."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    if isinstance(value, dict):
+        kind = str(value.get("type"))
+        if kind != "base64" and not kind.endswith("_error"):
+            return [text for key in _TEXT_KEYS for text in _strings(value.get(key))]
+    return []
+
+
+def _tool_results(msg: Any, asked: dict[str, dict[str, Any]]) -> list[ToolResult]:
+    """What the web tools returned in one message. `asked` holds this call's web tool inputs by id.
+
+    Left out: errors, pages the CLI did not get (it reports a refusal, a redirect or an HTTP error as
+    a normal result with that code), and answers to anything that is not a web tool call of this stream.
+    """
+    from claude_agent_sdk import ServerToolResultBlock, ToolResultBlock
+
+    detail = getattr(msg, "tool_use_result", None)
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if isinstance(code, int) and not 200 <= code < 300:
+        return []
+    found: list[ToolResult] = []
+    for block in msg.content if isinstance(msg.content, list) else []:
+        if not isinstance(block, (ToolResultBlock, ServerToolResultBlock)) or getattr(block, "is_error", None):
+            continue
+        use = asked.get(block.tool_use_id)
+        if use is None:
+            continue
+        words = " ".join(value for key, value in use.items() if key != "url" and isinstance(value, str))
+        loose: list[str] = []  # text that names no page of its own
+        for part in block.content if isinstance(block.content, list) else [block.content]:
+            page = (part.get("source") or part.get("url")) if isinstance(part, dict) else None
+            text = "\n".join(_strings(part))
+            if not isinstance(page, str):
+                loose.append(text)
+            elif text:
+                found.append(ToolResult(text=text, url=page, asked=words))
+        if text := "\n".join(loose).strip():
+            page = use.get("url")
+            found.append(ToolResult(text=text, url=page if isinstance(page, str) else None, asked=words))
+    return found
+
+
 class SDKRaw:
     """Real call through claude_agent_sdk.query.
 
-    Sets `last_usage` (the result's usage, or None) and `last_searches` on every call. Raises
-    PlanAuthError for a sign-in or billing refusal and UsageLimitError for the plan's usage limit,
-    whether the CLI reports them in a message or in the exception it ends with; any other SDK
-    exception is raised as it is.
+    Sets `last_usage` (the result's usage, or None), `last_searches` and `last_tool_results` (what
+    the web tools returned) on every call. Raises PlanAuthError for a sign-in or billing refusal and
+    UsageLimitError for the plan's usage limit, whether the CLI reports them in a message or in the
+    exception it ends with; any other SDK exception is raised as it is.
     """
 
     def __init__(self) -> None:
         self.last_usage: dict[str, Any] | None = None
         self.last_searches = 0
+        self.last_tool_results: list[ToolResult] = []
 
     async def __call__(
         self, prompt: str, *, model: str, tools: list[str], max_turns: int
@@ -164,11 +228,14 @@ class SDKRaw:
             ClaudeAgentOptions,
             RateLimitEvent,
             ResultMessage,
+            UserMessage,
             query,
         )
 
         self.last_usage = None
         self.last_searches = 0
+        self.last_tool_results = []
+        asked: dict[str, dict[str, Any]] = {}  # this call's web tool inputs by tool use id
         options = ClaudeAgentOptions(
             model=model,
             tools=list(tools),
@@ -192,8 +259,12 @@ class SDKRaw:
                         name = getattr(block, "name", None)
                         if name in SEARCH_TOOL_NAMES:
                             self.last_searches += 1
+                        if name in WEB_TOOL_NAMES:
+                            asked[block.id] = block.input if isinstance(block.input, dict) else {}
                         if hasattr(block, "text") and isinstance(block.text, str):
                             text_parts.append(block.text)
+                if isinstance(msg, (AssistantMessage, UserMessage)):
+                    self.last_tool_results += _tool_results(msg, asked)
                 if isinstance(msg, ResultMessage):
                     if isinstance(msg.usage, dict):
                         self.last_usage = msg.usage
@@ -223,13 +294,15 @@ class ClaudeLLM:
 
     `errors`: one redacted line per failed call (not the usage limit or a ConfigError, which
     propagate). `usage`: per model, the number of calls and the input, output and cache-read
-    input tokens the calls reported.
+    input tokens the calls reported. `last_tool_results`: what the web tools returned during the
+    last ask_json call (empty when no tool was used, or when the raw call does not say).
     """
 
     def __init__(self, raw: RawCall | None = None):
         self.raw = raw or SDKRaw()
         self.errors: list[str] = []
         self.usage: dict[str, dict[str, int]] = {}
+        self.last_tool_results: list[ToolResult] = []
 
     async def ask_json(
         self,
@@ -240,10 +313,13 @@ class ClaudeLLM:
         tools: list[str] | None = None,
         max_turns: int = 1,
     ) -> tuple[T | None, int]:
+        self.last_tool_results = []
         assert_plan_billing()
         tools = tools or []
         base = prompt + _schema_instruction(schema)
         text, searches = await self._call(base, model=model, tools=tools, max_turns=max_turns)
+        # Kept before the repair call below: it uses no tools, so it leaves the raw call's list empty.
+        self.last_tool_results = list(getattr(self.raw, "last_tool_results", None) or [])
         if text is None:
             return None, searches
         try:

@@ -55,7 +55,7 @@ us = ["https://shop.example.com", "https://another.example.com"]
 br = ["https://loja.example.com"]
 ```
 
-The agent uses these stores to count how many shops sell a product and to find selling prices. It also finds stores by itself and adds them under `discovered`, each with a note that gives the country and the date. Look at that list now and then. Move a good store to `us` or `br`, and delete the ones you do not want.
+The agent uses these stores to count how many shops sell a product and to find selling prices. When no store and no Mercado Livre listing gives a price, Claude looks for competitor prices on public pages during deep research (see [Where competitor prices come from](#where-competitor-prices-come-from)). It also finds stores by itself and adds them under `discovered`, each with a note that gives the country and the date. Look at that list now and then. Move a good store to `us` or `br`, and delete the ones you do not want.
 
 ### Step 6: Check the setup
 
@@ -193,17 +193,17 @@ The report has one part for the United States (prices in USD) and one for Brazil
 - **Proven and rising**: steady demand for 12 months or more, plus growth in the last 90 days, seen by at least two independent sources.
 - **Emerging (higher risk)**: first seen in the last 90 days, and growing fast. The demand may not last.
 
-A list holds up to 5 products. The rules are never loosened to fill a list. When fewer products qualify, the list says "Only N products met the evidence bar this week" and names the missing evidence. When Claude researched products for a list but the critic rejected them all, the list says so instead, and the run summary gives the critic's reasons.
+A list holds up to 5 products. The rules are never loosened to fill a list. When fewer products qualify, the list says "Only N products met the evidence bar this week" and names the missing evidence. When Claude researched products for a list but all of them were dropped at repricing or rejected by the critic, the list says so instead, and the run summary gives the reasons.
 
 Expect few US Proven picks. There is no free US search trend history. The agent's own history helps a little: a product that passed the filters in at least 4 earlier completed weekly runs counts as one more source, which raises its confidence, and gets one more demand point. But own history never puts a product in a list by itself. Each product shows "Seen in N earlier weekly runs".
 
 For each product you see:
 
 - **Why**: a short reason written by Claude. It holds no numbers.
-- **Unit economics**: the selling price, product cost, shipping, import tax, ICMS (Brazil only), payment fees, returns allowance, and the profit per order before ads. The selling price is the median competitor price. When there is none, the agent uses 3 times the cost of product, shipping and taxes, and says so.
+- **Unit economics**: the selling price, product cost, shipping, import tax, ICMS (Brazil only), payment fees, returns allowance, and the profit per order before ads. The selling price is the median competitor price. When there is none, the agent uses 3 times the cost of product, shipping and taxes, and says "estimated: 3 x cost". See [Where competitor prices come from](#where-competitor-prices-come-from).
 - **Break-even ROAS**: the ad return you need so that ads do not lose money. It is the selling price divided by the profit per order. For example, 2.0 means every 1 dollar (or real) spent on ads must bring 2 in sales.
 - **Score**: 0 to 100, made of five parts that are each scored 0 to 10: demand, economics, competition, supplier and risk.
-- **Confidence**: high when at least three independent sources agree, medium with two, low with one. Two signals from the same provider count as one source. A product without a competitor price is always low and can only be in Emerging.
+- **Confidence**: high when at least three independent sources agree, medium with two, low with one. Two signals from the same provider count as one source. A product without a confirmed competitor price is always low and can only be in Emerging.
 - **Signals, supplier, top risks and evidence**: each link shows the date it was read. The YouTube signal is the estimated videos per 90 days over the last year, newest first.
 - **Ad test plan**: a test budget of USD 50. For Brazil it is the same amount in BRL at the PTAX rate, rounded to R$10. The pass rule: run the ads until they have at least 2,000 impressions. The product passes if the cost per purchase is at or below its profit per order. If a purchase costs more, drop the product.
 - **unknown**: the agent could not find that value.
@@ -211,7 +211,18 @@ For each product you see:
 At the end of the report:
 
 - **Past picks**: earlier picks, checked again after 4, 8 and 12 weeks. It re-checks YouTube and the competitor stores (then and now) and the CJ supplier stock (now). Mercado Livre sold counts are not checked again, so that column shows only the first count.
-- **Run summary**: products collected, products filtered out and why, deep dives, web searches used, Claude usage per model (calls and tokens), the exchange rate, and any errors, such as a source that was down or a Claude call that gave no answer. Then the selection funnel (how many products were left after each step, from candidates to picks) and every researched product with the critic's verdict and reason.
+- **Run summary**: products collected, products filtered out and why, deep dives, competitor prices from public pages (accepted and rejected), products dropped at repricing and why, web searches used, Claude usage per model (calls and tokens), the exchange rate, and any errors, such as a source that was down or a Claude call that gave no answer. Then the selection funnel (how many products were left after each step, from candidates to picks) and every researched product with the critic's verdict and reason, or the reason it was dropped at repricing.
+
+### Where competitor prices come from
+
+1. Competitor stores for the US, and Mercado Livre for Brazil.
+2. When these give no price, Claude reads prices on public pages during deep research. US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
+
+Claude only suggests these prices. The agent's code accepts a price only when the page and the number both appear in what Claude's web tools returned in that same research call. It also needs prices from at least 2 different sites. When a page refuses to open, Claude skips it and never works around the block.
+
+With enough confirmed prices, the agent computes the costs and the profit again and checks the filters again (**repricing**). A product that now fails is dropped, for example with the reason "margin (at the confirmed competitor price)". A product that needed a confirmed price and got none is dropped with the reason "no confirmed competitor price". Dropped products are not sent to the critic, so they use less of your plan.
+
+Check the linked pages before you spend money on ads. The code confirms that a page showed the number. It cannot confirm that the listing is a good match for your product.
 
 ## Changing settings
 

@@ -14,6 +14,7 @@ from pra.config import Caps, Settings
 from pra.models import (
     AdTest,
     Candidate,
+    CompetitorPrice,
     Economics,
     Evidence,
     Freight,
@@ -402,6 +403,86 @@ def test_claude_usage_per_model_in_the_summary(tmp_path):
         assert "claude-haiku-5-5: 1 call, 300 tokens in (0 read from cache), 40 tokens out" in text
     html, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
     assert "Claude usage: none recorded" in md and "none recorded" in html
+
+
+def with_prices(p, *rows, price_source="competitor_median"):
+    prices = [CompetitorPrice(price=value, currency=p.economics.currency, url=url, title=title,
+                              retrieved=date(2026, 11, 27)) for value, url, title in rows]
+    return p.model_copy(update={
+        "research": p.research.model_copy(update={"competitor_prices": prices}),
+        "economics": p.economics.model_copy(update={"price_source": price_source})})
+
+
+def test_pick_lists_the_public_pages_behind_its_price(tmp_path):
+    p = with_prices(pick(price=47.0, contribution=26.37), (45.0, "https://shop-a.com/p", "Corrector <Pro>"),
+                    (49.0, "https://shop-b.com/p", ""))
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert "median of 2 competitor prices found on public pages" in text
+        assert "$45.00" in text and "$49.00" in text and "2026-11-27" in text
+        assert "estimated" not in text.split("Score breakdown")[0].split("Posture Corrector", 1)[1]
+    assert 'href="https://shop-a.com/p"' in html and 'href="https://shop-b.com/p"' in html
+    assert "Corrector &lt;Pro&gt;" in html and "Corrector <Pro>" not in html
+    assert "](https://shop-a.com/p)" in md and "Corrector \\<Pro\\>" in md
+
+
+def test_pick_with_an_estimated_price_says_so(tmp_path):
+    # One site is not a confirmed price: the page is shown as evidence, not as the price source.
+    p = with_prices(pick(list_name="emerging"), (45.0, "https://shop-a.com/p", "Corrector"), price_source="fallback")
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert "estimated: 3 x cost" in text
+        assert "found on public pages" not in text
+
+
+def test_pick_priced_from_stores_or_mercado_livre_points_to_its_evidence(tmp_path):
+    html, md = read_both(render([pick()], SUMMARY, [], tmp_path, TODAY, S))
+    for text in (visible(html), md):
+        assert "median competitor price; see evidence links" in text
+        assert "found on public pages" not in text
+
+
+def dropped_row(name, reason="no confirmed competitor price", **kw):
+    return {**researched_row(name, kept=None, reason=reason, **kw), "dropped": True}
+
+
+def test_list_emptied_at_repricing_says_so(tmp_path):
+    summary = dict(SUMMARY, researched=[dropped_row("Item A"), dropped_row("Item B", reason="margin")])
+    _, md = read_both(render([], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert ("2 researched for this list, all dropped at repricing: no competitor price was confirmed on public pages, "
+            "or the product failed the filters at the confirmed price (reasons below).") in us_proven
+    assert "Missing evidence" not in us_proven and "critic" not in us_proven
+
+
+def test_list_emptied_by_repricing_and_the_critic_names_both(tmp_path):
+    summary = dict(SUMMARY, researched=[dropped_row("Item A"), researched_row("Item B"), researched_row("Item C")])
+    _, md = read_both(render([], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert ("3 researched for this list: 1 dropped at repricing, 2 rejected by the critic (reasons below)."
+            ) in us_proven
+
+
+def test_short_list_names_the_items_dropped_at_repricing(tmp_path):
+    summary = dict(SUMMARY, researched=[researched_row("Posture Corrector", kept=True, reason="Survives."),
+                                        dropped_row("Item B")])
+    _, md = read_both(render([pick()], summary, [], tmp_path, TODAY, S))
+    us_proven = section(md, "### Proven and rising", "### Emerging")
+    assert ("Only 1 product met the evidence bar and passed the critic this week: 2 researched for this list, "
+            "1 dropped at repricing (reasons below).") in us_proven
+
+
+def test_repricing_in_the_run_summary(tmp_path):
+    summary = dict(SUMMARY, researched=[dropped_row("Item <A>")],
+                   repriced_out={"margin (at the confirmed competitor price)": 1, "no confirmed competitor price": 3},
+                   web_prices={"accepted": 5, "rejected": {"wrong currency": 1, "price not on that page": 2}})
+    html, md = read_both(render([], summary, [], tmp_path, TODAY, S))
+    assert "| Item \\<A\\> | US | Proven and rising | dropped at repricing | no confirmed competitor price |" in md
+    assert "- Dropped at repricing: 4" in md and "  - no confirmed competitor price: 3" in md
+    line = "5 accepted, 3 rejected (price not on that page: 2, wrong currency: 1)"
+    assert f"- Competitor prices from public pages: {line}" in md and line in html
+    assert re.search(r"Dropped at repricing\s+4\b", visible(html))
+    assert re.search(r"no confirmed competitor price\s+3\b", visible(html))
 
 
 def test_prose_and_risks_rendered(tmp_path):

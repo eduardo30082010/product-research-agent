@@ -55,6 +55,13 @@ Every number is computed by code from the linked sources and dated. Missing valu
 | {{ label }} | {{ value|md }} |
 {% endfor %}
 
+{% if p.price_pages %}
+**Competitor prices behind the selling price:**
+{% for c in p.price_pages %}
+- {{ c.price }}: {% if c.href %}[{{ c.url|md }}]({{ c.href|md_url }}){% else %}{{ c.url|md }}{% endif %} · {{ c.title|md }} (retrieved {{ c.retrieved }})
+{% endfor %}
+
+{% endif %}
 **Top risks:**
 {% if p.risks %}
 {% for r in p.risks %}
@@ -98,6 +105,13 @@ No past picks are due for a check this week.
   - {{ reason|md }}: {{ n }}
 {% endfor %}
 - Deep dives: {{ summary.deep_dives }}
+{% if summary.web_prices %}
+- Competitor prices from public pages: {{ summary.web_prices|md }}
+{% endif %}
+- Dropped at repricing: {{ summary.repriced_out_total }}
+{% for reason, n in summary.repriced_out %}
+  - {{ reason|md }}: {{ n }}
+{% endfor %}
 - Web searches used: {{ summary.searches }}
 {% if summary.usage %}
 - Claude usage:

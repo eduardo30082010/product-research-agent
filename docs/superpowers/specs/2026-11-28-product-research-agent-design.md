@@ -59,7 +59,7 @@ Excluded (hard filter): supplements and ingestibles, cosmetics applied to skin, 
 | Mercado Livre API | Brazil demand signals: trend terms, search results, sold counts | Free app registration; exact trend endpoint behaviour to be confirmed in phase 1 |
 | YouTube Data API v3 | Durability signal: review and unboxing video counts and dates over the last 12+ months, per product | Free Google Cloud key; 10,000 units per day by default |
 | Public Shopify `/products.json` | Competitor catalogs and prices; how many stores sell a product | Public; low request rate |
-| Claude web search and web fetch (through the SDK) | Reviews, complaints, news, Amazon best-seller and mover pages, TikTok trend pages | Included in the plan; light use only |
+| Claude web search and web fetch (through the SDK) | Reviews, complaints, news, Amazon best-seller and mover pages, TikTok trend pages; competitor prices on public pages when no other source gives one (section 14) | Included in the plan; light use only |
 | Own SQLite history | Week-over-week signals; the best durability evidence once a few months of history exist | Local |
 
 Perplexity is an optional later addition. Its answers would count as leads, never as verified numbers.
@@ -72,9 +72,9 @@ Each stage writes its output to SQLite before the next stage starts, so a run ca
 2. **Normalise and deduplicate** (Haiku 5.5): one product record format; merge the same product from different sources.
 3. **Hard filters** (code): category exclusions, price band, weight, delivery time, supplier stock, landed-cost margin (section 8).
 4. **Signals** (code): YouTube history, store count, Mercado Livre sold counts, own history.
-5. **Shortlist** (code): rank by a pre-score from the parts code can compute (demand and durability, unit economics, competition by store count); keep the top 15 across both countries. Supplier and risk parts are scored after deep research, and the final ranking happens after the critic.
-6. **Deep research** (Sonnet 5.5): for each shortlisted product, demand evidence, competition, top review complaints, supplier quality, and legal or ad-policy risk.
-7. **Critic** (Opus 5.5): argue against each shortlisted product; reject weak ones with a stated reason.
+5. **Shortlist** (code): rank by a pre-score from the parts code can compute (demand and durability, unit economics, competition by store count); keep the top 15 across both countries. Supplier and risk parts are scored after deep research, and the final ranking happens after the critic. A product without a competitor price is eligible when it would qualify for a list if its price were a competitor median (provisional; owner's decision, 2026-12-02). Its list is assigned only after research, with its real price source.
+6. **Deep research** (Sonnet 5.5): for each shortlisted product, demand evidence, competition, top review complaints, supplier quality, and legal or ad-policy risk. For a product without a competitor price, in either country, the same call also reads up to 6 current competitor prices on public pages, inside the same web search cap. Code then checks and applies these prices before the critic (**repricing**, sections 8 and 14), and drops the products that fail.
+7. **Critic** (Opus 5.5): argue against each product that is left; reject weak ones with a stated reason.
 8. **Report** (Opus 5.5 for the text; code for numbers and layout).
 9. **Track** (code): store picks; re-collect signals for picks 4, 8 and 12 weeks old.
 
@@ -94,6 +94,7 @@ Per product and country:
 - Payment fees default 4%; return allowance default 5%.
 - Contribution before ads = selling price − landed cost. Break-even ad return (ROAS) = selling price ÷ contribution before ads.
 - Selling price = median competitor price found; if none, landed cost × 3.
+- Competitor prices come from competitor stores (US) and Mercado Livre (Brazil). When these give none, they come from public pages read during deep research (owner's decision, 2026-12-02). Such prices count only when the evidence check accepts them and they come from at least 2 different sites (section 14). Code then computes the economics again with their median and runs the hard filters below again. A product that fails them is dropped with a counted reason.
 
 Default hard filters (all configurable): contribution before ads at least 50% of price; break-even ROAS at most 2.5; US price USD 25-120; Brazil price BRL 80-500; weight up to 2 kg; delivery up to 12 days for the US and 15 days for Brazil; supplier stock at least 200 units.
 
@@ -137,7 +138,15 @@ Confidence: **high** when at least three independent sources agree, **medium** w
 - **Plan access:** Anthropic's help pages confirm Agent SDK use signed in with a plan draws from plan limits, and that Pro excludes only Fable models. Phase 1 starts with a spike: one unattended SDK call each to Haiku 5.5, Sonnet 5.5 and Opus 5.5, plus one web search, run from Task Scheduler. If unattended sign-in fails, the fallback is a one-click manual run by the owner; no API key.
 - **Web search usage:** measured in the spike. If it costs too much of the weekly limit, lower the search cap before adding any scraping.
 - **CJ origin unknown:** if CJ does not show stock in a Brazilian warehouse, assume the item ships from abroad and apply Brazil import tax.
-- **No competitor price:** allowed only in the Emerging list, labelled low confidence, and the unit economics part is capped at 5 of 10.
+- **No competitor price:** allowed only in the Emerging list, labelled low confidence, and the unit economics part is capped at 5 of 10. This rule applies after repricing: a product that was shortlisted only for Proven and has no confirmed competitor price is dropped with the reason "no confirmed competitor price".
+- **Competitor prices from public pages (owner's decision, 2026-12-02):** deep research also reads competitor prices from public pages through Claude's web tools, with links as evidence. It applies to any shortlisted product without a competitor price, in either country (US prices in USD, Brazil prices in BRL). An invented price is the worst failure, so code decides which prices count:
+  - The currency is the country's, and the price is a positive number.
+  - The link is an http(s) page that appears in the web tool results of the same Claude call.
+  - The price appears in that same tool result as a whole number token. A price written without cents also needs a currency or the word "price" next to it. A number with another currency next to it does not count, and neither does a number or link that the model wrote in its own search or fetch request.
+  - Accepted prices come from at least 2 different sites (registrable host; www and other subdomains do not count as another site). With fewer, the product keeps its estimated price and the rule above applies.
+  - Rejected prices are dropped and counted in the run summary. Each accepted price is stored as evidence with its link and date.
+  - Repricing uses only saved data, so a resumed run gives the same prices without new Claude calls. Dropped products are never sent to the critic.
+  - Pages are read only when the web tools open them normally. A page that refuses is skipped: the agent never works around a rate limit or bot protection. No cap changes.
 - **Exchange rate:** Banco Central do Brasil PTAX USD/BRL rate (free), fetched once per run and stored with the run.
 - **Independent source:** a distinct provider (CJ, Mercado Livre, YouTube, competitor stores, web pages from different sites). Two signals from one provider count as one source.
 - **Exclusion filter:** keyword rules on CJ fields first, then a Haiku 5.5 check. If either is unsure, the product is excluded.

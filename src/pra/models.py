@@ -88,6 +88,17 @@ class ScoreBreakdown(BaseModel):
     total: float
 
 
+class CompetitorPrice(BaseModel):
+    """A selling price deep research read on a public page, accepted by the evidence check in
+    pricecheck.py. In the country's currency."""
+
+    price: float
+    currency: Literal["USD", "BRL"]
+    url: str
+    title: str = ""
+    retrieved: date
+
+
 class Research(BaseModel):
     demand_summary: str = ""
     competition_summary: str = ""
@@ -96,6 +107,7 @@ class Research(BaseModel):
     supplier_has_reviews: bool | None = None
     risk_flags: list[str] = []
     evidence: list[Evidence] = []
+    competitor_prices: list[CompetitorPrice] = []  # only asked for items without a competitor price
 
 
 class Verdict(BaseModel):

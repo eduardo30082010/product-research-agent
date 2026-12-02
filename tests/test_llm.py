@@ -6,15 +6,19 @@ from claude_agent_sdk import (
     ProcessError,
     ResultError,
     ResultMessage,
+    ServerToolResultBlock,
+    ServerToolUseBlock,
     TextBlock,
+    ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
 from pydantic import BaseModel
 
-from fakes import FakeRaw, Raise, UsageLimitSignal
+from fakes import FakeRaw, Raise, Reply, UsageLimitSignal
 from pra import llm as llm_mod
 from pra.config import ConfigError
-from pra.llm import ClaudeLLM, UsageLimitError, parse_and_validate
+from pra.llm import ClaudeLLM, ToolResult, UsageLimitError, parse_and_validate
 
 
 class M(BaseModel):
@@ -251,6 +255,123 @@ async def test_sdk_searches_before_a_failure_are_kept(monkeypatch):
     obj, searches = await llm.ask_json("p", M, model="claude-sonnet-5-5", tools=["WebSearch"], max_turns=8)
     assert (obj, searches) == (None, 2)
     assert "ResultError" in llm.errors[0]
+
+
+# --- what the web tools returned (evidence for competitor prices) -----------------------------
+
+SHOP = "https://shop.example.com/p/1"
+SEARCH = ToolUseBlock("t1", "WebSearch", {"query": "posture corrector price", "allowed_domains": ["example.com"]})
+FETCH = ToolUseBlock("t2", "WebFetch", {"url": SHOP, "prompt": "What is the price?"})
+LINKS = f'Web search results for query: "posture corrector price"\n\nLinks: [{{"title":"Shop","url":"{SHOP}"}}]'
+
+
+def returned(tool_use_id, content, *, is_error=None, detail=None):
+    return UserMessage(content=[ToolResultBlock(tool_use_id, content, is_error)], tool_use_result=detail)
+
+
+async def test_sdk_collects_what_the_web_tools_returned(monkeypatch):
+    raw, _ = await call_sdk(
+        monkeypatch,
+        assistant(SEARCH), returned("t1", LINKS),
+        assistant(FETCH), returned("t2", [{"type": "text", "text": "The price is $24.99"}], detail={"code": 200}),
+        result(),
+    )
+    assert raw.last_tool_results == [
+        ToolResult(text=LINKS, url=None, asked="posture corrector price"),
+        ToolResult(text="The price is $24.99", url=SHOP, asked="What is the price?"),
+    ]
+
+
+async def test_sdk_keeps_each_hit_of_a_search_apart(monkeypatch):
+    other = "https://other.example.com/p"
+    hits = [{"type": "search_result", "source": SHOP, "title": "Shop", "content": [{"type": "text", "text": "$24.99"}]},
+            {"type": "search_result", "source": other, "title": "Other", "content": [{"type": "text", "text": "$31.00"}]}]
+    raw, _ = await call_sdk(monkeypatch, assistant(SEARCH), returned("t1", hits), result())
+    assert [(r.url, "$24.99" in r.text, "$31.00" in r.text) for r in raw.last_tool_results] == [
+        (SHOP, True, False), (other, False, True)]
+
+
+async def test_sdk_collects_server_side_web_results(monkeypatch):
+    page = {"type": "web_fetch_result", "url": SHOP, "content": {"type": "document", "title": "Shop", "source": {
+        "type": "text", "media_type": "text/plain", "data": "Only $24.99"}}}
+    pdf = {"type": "web_fetch_result", "url": SHOP, "content": {"type": "document", "source": {
+        "type": "base64", "media_type": "application/pdf", "data": "24.99"}}}
+    raw, _ = await call_sdk(
+        monkeypatch,
+        assistant(ServerToolUseBlock("s1", "web_fetch", {"url": SHOP}), ServerToolResultBlock("s1", page),
+                  ServerToolUseBlock("s2", "web_fetch", {"url": SHOP}), ServerToolResultBlock("s2", pdf)),
+        result(),
+    )
+    [fetched] = raw.last_tool_results
+    assert fetched.url == SHOP and "Only $24.99" in fetched.text
+
+
+@pytest.mark.parametrize("messages", [
+    [assistant(FETCH), returned("t2", f"Failed to open {SHOP}: $24.99", is_error=True)],
+    # The CLI reports a refused page, a redirect or an HTTP error as a normal result with its code.
+    [assistant(FETCH), returned("t2", "Not fetched: $24.99", detail={"code": 0, "codeText": "Not Fetched"})],
+    [assistant(FETCH), returned("t2", f"REDIRECT DETECTED: {SHOP} $24.99", detail={"code": 301})],
+    [assistant(FETCH), returned("t2", "Forbidden $24.99", detail={"code": 403})],
+    [returned("t2", "$24.99")],  # an answer to no web tool call of this stream
+    [assistant(ToolUseBlock("t2", "Bash", {"command": "echo"})), returned("t2", f"{SHOP} $24.99")],
+    [assistant(ServerToolUseBlock("t2", "advisor", {}), ServerToolResultBlock("t2", {"type": "advisor_result",
+                                                                                     "text": f"{SHOP} $24.99"}))],
+    [assistant(TextBlock(f"{SHOP} costs $24.99"))],  # the model's own words
+    [UserMessage(content=f"{SHOP} costs $24.99")],
+    [assistant(SEARCH), returned("t1", [{"type": "web_search_tool_result_error", "text": "$24.99"}])],
+    [assistant(FETCH), returned("t2", None)],
+], ids=["error", "not fetched", "redirect", "http error", "unknown call", "other tool", "advisor", "model text",
+        "user text", "search error", "empty"])
+async def test_sdk_collects_nothing_else(monkeypatch, messages):
+    raw, _ = await call_sdk(monkeypatch, *messages, result())
+    assert raw.last_tool_results == []
+
+
+async def test_sdk_tool_results_start_clean_on_every_call(monkeypatch):
+    raw, _ = await call_sdk(monkeypatch, assistant(SEARCH), returned("t1", LINKS), result())
+    assert len(raw.last_tool_results) == 1
+    # A tool call of the last call does not make an answer in this one a web result.
+    query, _ = fake_query(returned("t1", LINKS), result())
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    await raw("p", model="claude-sonnet-5-5", tools=[], max_turns=1)
+    assert raw.last_tool_results == []
+
+
+FOUND = ToolResult(text="$24.99", url=SHOP, asked="price?")
+
+
+async def test_ask_json_gives_the_tool_results_of_its_own_call():
+    llm = ClaudeLLM(raw=FakeRaw([Reply('{"x": 1}', results=[FOUND]), '{"x": 2}']))
+    assert llm.last_tool_results == []
+    await llm.ask_json("p", M, model="claude-sonnet-5-5", tools=["WebFetch"], max_turns=8)
+    assert llm.last_tool_results == [FOUND]
+    await llm.ask_json("p", M, model="claude-sonnet-5-5")
+    assert llm.last_tool_results == []
+
+
+async def test_the_repair_call_does_not_wipe_the_tool_results():
+    llm = ClaudeLLM(raw=FakeRaw([Reply("not json", results=[FOUND]), '{"x": 3}']))
+    obj, _ = await llm.ask_json("p", M, model="claude-sonnet-5-5", tools=["WebFetch"], max_turns=8)
+    assert obj.x == 3 and llm.raw.calls == 2
+    assert llm.raw.last_tool_results == []  # the repair call used no tool
+    assert llm.last_tool_results == [FOUND]
+
+
+async def test_a_call_that_stops_the_run_leaves_no_old_tool_results():
+    llm = ClaudeLLM(raw=FakeRaw([Reply('{"x": 1}', results=[FOUND]), UsageLimitSignal()]))
+    await llm.ask_json("p", M, model="claude-sonnet-5-5")
+    with pytest.raises(UsageLimitError):
+        await llm.ask_json("p", M, model="claude-sonnet-5-5")
+    assert llm.last_tool_results == []
+
+
+async def test_a_raw_call_without_tool_results_gives_none():
+    async def bare(prompt, *, model, tools, max_turns):
+        return '{"x": 1}', 0
+
+    llm = ClaudeLLM(raw=bare)
+    await llm.ask_json("p", M, model="claude-haiku-5-5")
+    assert llm.last_tool_results == []
 
 
 # --- usage per model (review M10) ----------------------------------------------------------
