@@ -218,11 +218,17 @@ At the end of the report:
 1. Competitor stores for the US, and Mercado Livre for Brazil.
 2. When these give no price, Claude reads prices on public pages during deep research. US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
 
-Claude only suggests these prices. The agent's code accepts a price only when the page and the number both appear in what Claude's web tools returned in that same research call. It also needs prices from at least 2 different sites. When a page refuses to open, Claude skips it and never works around the block.
+Claude only suggests these prices. The agent's code accepts a price only when Claude's web tools opened the page in that same research call and the number is on it. A number seen only in general search text does not count. It also needs prices from at least 2 different sites. When a page refuses to open, Claude skips it and never works around the block.
+
+The code also rejects:
+
+- prices in another currency, and pages for another country (for example amazon.ca)
+- instalments, old prices, discounts, shipping costs and prices per unit, when the words next to the number say so
+- more than one price from the same page (it keeps the lowest one, usually the single item)
 
 With enough confirmed prices, the agent computes the costs and the profit again and checks the filters again (**repricing**). A product that now fails is dropped, for example with the reason "margin (at the confirmed competitor price)". A product that needed a confirmed price and got none is dropped with the reason "no confirmed competitor price". Dropped products are not sent to the critic, so they use less of your plan.
 
-Check the linked pages before you spend money on ads. The code confirms that a page showed the number. It cannot confirm that the listing is a good match for your product.
+Check the linked pages before you spend money on ads. The code confirms that a page showed the number. It cannot confirm that the listing is a good match for your product, and it can miss an old price that the page shows without any words.
 
 ## Changing settings
 

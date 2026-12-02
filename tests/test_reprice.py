@@ -56,7 +56,7 @@ def researched(*prices, country="US", signals=PROVEN, competitor=(), flags=()):
 
 
 def test_two_sites_give_the_median_and_new_economics():
-    r = researched((45.0, shop(1)), (50.0, shop(2)), (47.0, shop(2)))
+    r = researched((45.0, shop(1)), (50.0, shop(2)), (47.0, shop(2) + "/other"))
     [out] = reprice(ctx(), [r])
     econ = out.researched.item.economics
     assert out.dropped is None and out.repriced

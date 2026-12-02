@@ -312,6 +312,15 @@ async def test_sdk_collects_server_side_web_results(monkeypatch):
     [assistant(FETCH), returned("t2", "Not fetched: $24.99", detail={"code": 0, "codeText": "Not Fetched"})],
     [assistant(FETCH), returned("t2", f"REDIRECT DETECTED: {SHOP} $24.99", detail={"code": 301})],
     [assistant(FETCH), returned("t2", "Forbidden $24.99", detail={"code": 403})],
+    [assistant(ServerToolUseBlock("s1", "web_fetch", {"url": SHOP}), ServerToolResultBlock(
+        "s1", {"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"}))],
+], ids=["error", "not fetched", "redirect", "http error", "server side"])
+async def test_sdk_notes_a_page_that_did_not_open_without_its_text(monkeypatch, messages):
+    raw, _ = await call_sdk(monkeypatch, *messages, result())
+    assert raw.last_tool_results == [ToolResult(text="", url=SHOP, refused=True)]
+
+
+@pytest.mark.parametrize("messages", [
     [returned("t2", "$24.99")],  # an answer to no web tool call of this stream
     [assistant(ToolUseBlock("t2", "Bash", {"command": "echo"})), returned("t2", f"{SHOP} $24.99")],
     [assistant(ServerToolUseBlock("t2", "advisor", {}), ServerToolResultBlock("t2", {"type": "advisor_result",
@@ -319,9 +328,9 @@ async def test_sdk_collects_server_side_web_results(monkeypatch):
     [assistant(TextBlock(f"{SHOP} costs $24.99"))],  # the model's own words
     [UserMessage(content=f"{SHOP} costs $24.99")],
     [assistant(SEARCH), returned("t1", [{"type": "web_search_tool_result_error", "text": "$24.99"}])],
+    [assistant(SEARCH), returned("t1", f"{SHOP} $24.99", is_error=True)],
     [assistant(FETCH), returned("t2", None)],
-], ids=["error", "not fetched", "redirect", "http error", "unknown call", "other tool", "advisor", "model text",
-        "user text", "search error", "empty"])
+], ids=["unknown call", "other tool", "advisor", "model text", "user text", "search error", "failed search", "empty"])
 async def test_sdk_collects_nothing_else(monkeypatch, messages):
     raw, _ = await call_sdk(monkeypatch, *messages, result())
     assert raw.last_tool_results == []

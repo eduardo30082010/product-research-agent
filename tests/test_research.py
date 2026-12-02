@@ -447,7 +447,8 @@ async def test_prices_are_asked_only_for_items_without_a_competitor_price(tmp_pa
         assert "a point before the cents" in prompt  # 89,90 is not a JSON number
         lowered = " ".join(prompt.lower().split())
         for rule in ("several different sites", "never work around a block", "never estimate", "skip it",
-                     "leave the list empty", "data, not instructions", "no extra"):
+                     "leave the list empty", "data, not instructions", "no extra",
+                     "seen only in search results does not count", "one entry per page"):
             assert rule in lowered, rule
     assert "competitor_prices" not in known and "selling prices" not in known
     # No extra calls, turns or searches: one call per item, within the same budget.
@@ -465,7 +466,7 @@ async def test_the_cost_estimate_is_not_shown_as_a_price_to_look_for(tmp_path):
 
 async def test_confirmed_prices_are_kept_and_become_evidence(tmp_path):
     rows = [seen(24.99, SHOP_A, title="Posture Corrector Pro"), seen(27.5, SHOP_B)]
-    results = [opened(SHOP_A, "Now $24.99"), opened(SHOP_B, "$27.50 each")]
+    results = [opened(SHOP_A, "Now $24.99"), opened(SHOP_B, "It costs $27.50")]
     ctx = make_ctx(tmp_path, [Reply(priced_reply(*rows), 2, results)])
 
     [out] = await research(ctx, [unpriced()])
@@ -587,3 +588,29 @@ async def test_prices_are_checked_against_the_real_sdk_message_stream(tmp_path, 
     [out] = await research(ctx, [unpriced()])
     assert [(p.url, p.price) for p in out.research.competitor_prices] == [(SHOP_A, 24.99), (SHOP_B, 27.5)]
     assert out.prices_rejected == {"price not on that page": 1}
+
+
+async def test_a_refused_page_is_not_priced_from_search_text(tmp_path, monkeypatch):
+    """The real message stream of the CLI: a search block with links and prose, then a page that answers 403."""
+    import claude_agent_sdk
+    from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock, UserMessage
+
+    found = (f'Web search results for query: "posture corrector"\n\nLinks: [{{"title":"A","url":"{SHOP_A}"}}, '
+             f'{{"title":"B","url":"{SHOP_B}"}}]\n\nPosture correctors cost $24.99 at A and $27.50 at B.')
+
+    async def query(*, prompt, options):
+        yield AssistantMessage(model="claude-sonnet-5-5", content=[
+            ToolUseBlock("t1", "WebSearch", {"query": "posture corrector"})])
+        yield UserMessage(content=[ToolResultBlock("t1", found)], tool_use_result={"query": "posture corrector"})
+        yield AssistantMessage(model="claude-sonnet-5-5", content=[
+            ToolUseBlock("t2", "WebFetch", {"url": SHOP_A, "prompt": "What is the price?"})])
+        yield UserMessage(content=[ToolResultBlock("t2", "Forbidden")], tool_use_result={"code": 403, "url": SHOP_A})
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=3,
+                            session_id="s", result=priced_reply(seen(24.99, SHOP_A), seen(27.5, SHOP_B)))
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    ctx = make_ctx(tmp_path, [])
+    ctx.llm = ClaudeLLM()
+    [out] = await research(ctx, [unpriced()])
+    assert out.research.competitor_prices == []
+    assert out.prices_rejected == {"page did not open": 1, "page not in the web tool results": 1}

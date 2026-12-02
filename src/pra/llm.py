@@ -73,8 +73,9 @@ class ToolResult:
     """What one web tool call returned, or one hit of a search that returns its hits separately."""
 
     text: str
-    url: str | None = None  # the one page the text came from; None when the text names its pages itself
+    url: str | None = None  # the one page the text came from; None for plain search text about several pages
     asked: str = ""  # the model's own words in the tool call (search query or fetch prompt)
+    refused: bool = False  # the page at `url` did not open; `text` is then empty
 
 
 class RawCall(Protocol):
@@ -172,24 +173,34 @@ def _strings(value: Any) -> list[str]:
     return []
 
 
+def _is_error(block: Any) -> bool:
+    parts = block.content if isinstance(block.content, list) else [block.content]
+    return bool(getattr(block, "is_error", None)) or any(
+        isinstance(part, dict) and str(part.get("type")).endswith("_error") for part in parts)
+
+
 def _tool_results(msg: Any, asked: dict[str, dict[str, Any]]) -> list[ToolResult]:
     """What the web tools returned in one message. `asked` holds this call's web tool inputs by id.
 
-    Left out: errors, pages the CLI did not get (it reports a refusal, a redirect or an HTTP error as
-    a normal result with that code), and answers to anything that is not a web tool call of this stream.
+    A page that did not open is noted without its text: an error, or a refusal, a redirect or an HTTP error,
+    which the CLI reports as a normal result with that code. Left out: failed searches, and answers to
+    anything that is not a web tool call of this stream.
     """
     from claude_agent_sdk import ServerToolResultBlock, ToolResultBlock
 
     detail = getattr(msg, "tool_use_result", None)
     code = detail.get("code") if isinstance(detail, dict) else None
-    if isinstance(code, int) and not 200 <= code < 300:
-        return []
+    failed = isinstance(code, int) and not 200 <= code < 300
     found: list[ToolResult] = []
     for block in msg.content if isinstance(msg.content, list) else []:
-        if not isinstance(block, (ToolResultBlock, ServerToolResultBlock)) or getattr(block, "is_error", None):
+        if not isinstance(block, (ToolResultBlock, ServerToolResultBlock)):
             continue
         use = asked.get(block.tool_use_id)
         if use is None:
+            continue
+        if failed or _is_error(block):
+            if isinstance(use.get("url"), str):
+                found.append(ToolResult(text="", url=use["url"], refused=True))
             continue
         words = " ".join(value for key, value in use.items() if key != "url" and isinstance(value, str))
         loose: list[str] = []  # text that names no page of its own
