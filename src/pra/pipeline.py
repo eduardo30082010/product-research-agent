@@ -1247,7 +1247,7 @@ def _summary(ctx: Ctx, out: _Outputs) -> dict:
     return {
         "collected": len(out.candidates),
         "filtered_out": dict(Counter(s.reason for s in out.screened if s.reason)),
-        "deep_dives": len(researched),
+        "deep_dives": sum(1 for r in out.repriced if r.researched.deep),
         "web_prices": {"accepted": accepted, "rejected": dict(rejected)},
         "repriced_out": dict(repriced_out),
         "searches": ctx.settings.caps.web_searches - ctx.searches_left,

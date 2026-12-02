@@ -100,8 +100,7 @@ class FakeClaude:
     no valid reply. Like ClaudeLLM, `usage` adds up calls and tokens per model (100 in, 10 out and
     1,000 read from cache per call).
 
-    `prices` maps (product, country) to the (price, url, currency) rows research answers when it is
-    asked for competitor prices. The web tools "returned" each of them, except a row with a 4th
+    `prices` maps (product, country) to the (price, url, currency) rows the price check answers. The web tools "returned" each of them, except a row with a 4th
     value: that is the page text they returned instead.
     """
 
@@ -127,9 +126,8 @@ class FakeClaude:
         self.last_tool_results: list[ToolResult] = []
 
     async def ask_json(self, prompt, schema, *, model, tools=None, max_turns=1):
-        name = schema.__name__.removeprefix("Priced")  # the research reply that also asks for prices
+        name = schema.__name__
         self.last_tool_results = []
-        asks_prices = schema.__name__ != name
         self.calls.append(name)
         self.models.append((name, model))
         if name in self.forbid:
@@ -153,8 +151,6 @@ class FakeClaude:
         data, used = result if isinstance(result, tuple) else (result, 0)
         if data is None:  # what ClaudeLLM returns after a failed repair retry
             return None, used
-        if asks_prices:
-            data = {**data, "competitor_prices": self._competitor_prices()}
         return schema.model_validate(data), used
 
     def _WebReply(self, prompt):
@@ -210,13 +206,15 @@ class FakeClaude:
             "sources": [{"url": f"https://reviews.example.com/{slug(facts['name'])}", "note": "reviews"}],
         }, 2
 
-    def _competitor_prices(self):
-        product = self.researched[-1]
+    def _PriceReply(self, prompt):
+        facts = block(prompt, "product")
+        product = (facts["name"], facts["country"])
         self.priced.append(product)
         rows = self.prices.get(product, [])
         self.last_tool_results = [
             ToolResult(text=row[3] if len(row) > 3 else f"{row[2]} {row[0]:.2f}", url=row[1]) for row in rows]
-        return [{"price": row[0], "url": row[1], "currency": row[2], "title": f"{product[0]} listing"} for row in rows]
+        return {"competitor_prices": [{"price": row[0], "url": row[1], "currency": row[2],
+                                       "title": f"{product[0]} listing"} for row in rows]}, 1
 
     def _CriticReply(self, prompt):
         self.criticised = [(r["name"], r["country"]) for r in block(prompt, "products")]
@@ -1383,7 +1381,7 @@ async def test_items_without_a_price_are_researched_and_confirmed_prices_make_pr
                  "- Kept by the critic: 4", "- Picked: 4"):
         assert line in md.splitlines(), line
     assert "- Competitor prices from public pages: 4 accepted, 0 rejected" in md.splitlines()
-    assert "Web searches used: 11" in md  # the same two searches per deep dive as before
+    assert "Web searches used: 15" in md  # 3 to collect, 1 per price check, 2 per deep dive
 
 
 async def test_prices_from_one_site_or_invented_prices_confirm_nothing(tmp_path, web):
@@ -1435,7 +1433,8 @@ async def test_no_critic_call_when_every_item_was_dropped(tmp_path, web, monkeyp
     monkeypatch.setitem(WORLD, "Cable Organizer", {**WORLD["Cable Organizer"], "youtube": [12, 6, 5, 4]})
     llm = FakeClaude(forbid={"CriticReply", "ProseReply"})
     assert await run_unpriced(tmp_path, llm) == 0
-    assert llm.calls.count("ResearchReply") == 4
+    assert llm.calls.count("PriceReply") == 4 and "ResearchReply" not in llm.calls  # no deep dive is spent
+    assert "- Deep dives: 0" in report_md(tmp_path).splitlines()
     md = report_md(tmp_path)
     assert "- Dropped at repricing: 4" in md.splitlines()
     assert md.count("2 researched for this list, all dropped at repricing") == 2
@@ -1451,10 +1450,10 @@ async def test_resume_gives_the_same_prices_without_asking_research_again(tmp_pa
 
     first = FakeClaude(limits={limit: 1}, prices=prices)
     assert await run_unpriced(tmp_path, first) == 75
-    assert len(first.researched) == 4
+    assert len(first.priced) == 4 and POSTURE_BR not in first.researched  # one site: no deep dive
 
     forbid_web(monkeypatch)
-    second = FakeClaude(forbid=BEFORE_RESEARCH | {"ResearchReply"})
+    second = FakeClaude(forbid=BEFORE_RESEARCH | {"PriceReply", "ResearchReply"})
     assert await run_once(tmp_path, second, FakeCJ(forbid=True), None, stores=NO_STORES,
                           now=NOW + timedelta(hours=5)) == 0
     assert second.researched == []

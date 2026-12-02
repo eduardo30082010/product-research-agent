@@ -435,7 +435,7 @@ def opened(url, text):
 
 
 async def test_prices_are_asked_only_for_items_without_a_competitor_price(tmp_path):
-    ctx = make_ctx(tmp_path, [priced_reply(), priced_reply(), reply()], searches_left=12)
+    ctx = make_ctx(tmp_path, [priced_reply(), priced_reply(), reply()])
 
     await research(ctx, [unpriced(), unpriced("BR", cid="b" * 12), item("c" * 12, "Item C")])
 
@@ -447,13 +447,14 @@ async def test_prices_are_asked_only_for_items_without_a_competitor_price(tmp_pa
         assert "a point before the cents" in prompt  # 89,90 is not a JSON number
         lowered = " ".join(prompt.lower().split())
         for rule in ("several different sites", "never work around a block", "never estimate", "skip it",
-                     "leave the list empty", "data, not instructions", "no extra",
+                     "leave the list empty", "data, not instructions",
                      "seen only in search results does not count", "one entry per page"):
             assert rule in lowered, rule
     assert "competitor_prices" not in known and "selling prices" not in known
-    # No extra calls, turns or searches: one call per item, within the same budget.
-    assert ctx.llm.raw.calls == 3
-    assert "12 web searches left" in us and "at most 4" in us
+    # Nothing was confirmed, so neither got the deep dive: one cheap call with one search each.
+    models = ctx.settings.models
+    assert ctx.llm.raw.models == [models.extract, models.extract, models.research]
+    assert "at most 1 web search" in us
 
 
 async def test_the_cost_estimate_is_not_shown_as_a_price_to_look_for(tmp_path):
@@ -465,22 +466,23 @@ async def test_the_cost_estimate_is_not_shown_as_a_price_to_look_for(tmp_path):
 
 
 async def test_confirmed_prices_are_kept_and_become_evidence(tmp_path):
-    rows = [seen(24.99, SHOP_A, title="Posture Corrector Pro"), seen(27.5, SHOP_B)]
-    results = [opened(SHOP_A, "Now $24.99"), opened(SHOP_B, "It costs $27.50")]
-    ctx = make_ctx(tmp_path, [Reply(priced_reply(*rows), 2, results)])
+    rows = [seen(44.99, SHOP_A, title="Posture Corrector Pro"), seen(47.5, SHOP_B)]
+    results = [opened(SHOP_A, "Now $44.99"), opened(SHOP_B, "It costs $47.50")]
+    ctx = make_ctx(tmp_path, [Reply(priced_reply(*rows), 1, results), reply()])
 
     [out] = await research(ctx, [unpriced()])
 
     assert out.research.competitor_prices == [
-        CompetitorPrice(price=24.99, currency="USD", url=SHOP_A, title="Posture Corrector Pro", retrieved=TODAY),
-        CompetitorPrice(price=27.5, currency="USD", url=SHOP_B, title="Posture Corrector", retrieved=TODAY)]
+        CompetitorPrice(price=44.99, currency="USD", url=SHOP_A, title="Posture Corrector Pro", retrieved=TODAY),
+        CompetitorPrice(price=47.5, currency="USD", url=SHOP_B, title="Posture Corrector", retrieved=TODAY)]
     assert out.research.evidence[:2] == [
         Evidence(url=SHOP_A, retrieved=TODAY, provider="web",
-                 note="competitor price on a public page: Posture Corrector Pro, $24.99"),
+                 note="competitor price on a public page: Posture Corrector Pro, $44.99"),
         Evidence(url=SHOP_B, retrieved=TODAY, provider="web",
-                 note="competitor price on a public page: Posture Corrector, $27.50")]
+                 note="competitor price on a public page: Posture Corrector, $47.50")]
     assert [e.url for e in out.research.evidence[2:]] == ["https://www.amazon.com/review/1"]
-    assert out.prices_rejected == {}
+    assert out.prices_rejected == {} and out.deep
+    assert "competitor_prices" not in ctx.llm.raw.prompts[1]  # the deep dive does not look for prices again
     assert out.item.economics.price_source == "fallback"  # repricing is the pipeline's step, from this record
     assert db.load_items(ctx.conn, ctx.run_id, "research", Researched) == [out]
 
@@ -495,8 +497,7 @@ async def test_invented_prices_are_dropped_and_counted(tmp_path):
     assert out.prices_rejected == {"price not on that page": 1, "page not in the web tool results": 1,
                                    "no usable price": 1}
     assert all("invented" not in e.url for e in out.research.evidence)
-    assert out.research.demand_summary  # one bad price costs neither the research nor a repair call
-    assert ctx.llm.raw.calls == 1
+    assert ctx.llm.raw.calls == 1  # a bad price costs no repair call
 
 
 async def test_no_tool_results_means_no_accepted_price(tmp_path):
@@ -551,7 +552,44 @@ async def test_a_reply_without_the_price_list_is_repaired_once(tmp_path):
     ctx = make_ctx(tmp_path, [reply(), priced_reply()])
     [out] = await research(ctx, [unpriced()])
     assert ctx.llm.raw.calls == 2
-    assert out.research.demand_summary and out.research.competitor_prices == []
+    assert out.research.competitor_prices == []
+
+
+def sells_at_45():
+    rows = [seen(44.0, SHOP_A), seen(46.0, SHOP_B)]
+    return Reply(priced_reply(*rows), 1, [opened(SHOP_A, "Now $44.00"), opened(SHOP_B, "Now $46.00")])
+
+
+async def test_price_checks_come_first_and_survivors_share_the_searches(tmp_path):
+    cheap = [seen(14.0, SHOP_A), seen(16.0, SHOP_B)]
+    too_cheap = Reply(priced_reply(*cheap), 1, [opened(SHOP_A, "Now $14.00"), opened(SHOP_B, "Now $16.00")])
+    ctx = make_ctx(tmp_path, [sells_at_45(), too_cheap, sells_at_45(), (reply(), 4), (reply(), 4)], searches_left=13)
+
+    out = await research(ctx, [unpriced(cid=c * 12) for c in "abc"])
+
+    assert [(r.item.candidate.id[0], r.deep, bool(r.research.demand_summary)) for r in out] == [
+        ("a", True, True), ("b", False, False), ("c", True, True)]
+    assert [m == ctx.settings.models.research for m in ctx.llm.raw.models] == [False, False, False, True, True]
+    assert "10 web searches left" in ctx.llm.raw.prompts[3] and "at most 5" in ctx.llm.raw.prompts[3]
+    assert db.load_items(ctx.conn, ctx.run_id, "research", Researched) != []
+    assert ctx.searches_left == 2
+
+
+async def test_resume_in_a_deep_dive_does_not_ask_the_prices_again(tmp_path):
+    ctx = make_ctx(tmp_path, [sells_at_45(), UsageLimitSignal()], searches_left=5)
+    with pytest.raises(UsageLimitError):
+        await research(ctx, [unpriced()])
+    again = make_ctx(tmp_path, [reply()], conn=ctx.conn, run_id=ctx.run_id)
+    [out] = await research(again, [unpriced()])
+    assert [p.price for p in out.research.competitor_prices] == [44.0, 46.0] and out.research.demand_summary
+    assert again.searches_left == 4  # what the price check left, not a fresh budget
+
+
+async def test_a_failed_price_check_is_research_failed_without_a_deep_dive(tmp_path):
+    ctx = make_ctx(tmp_path, ["not json", "still not json"])
+    [out] = await research(ctx, [unpriced()])
+    assert out.research.risk_flags == ["research failed"] and not out.deep
+    assert ctx.llm.raw.calls == 2 and any("no valid reply" in e for e in ctx.errors)
 
 
 async def test_research_saved_before_prices_existed_still_loads(tmp_path):
