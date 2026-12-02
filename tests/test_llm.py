@@ -257,6 +257,23 @@ async def test_sdk_searches_before_a_failure_are_kept(monkeypatch):
     assert "ResultError" in llm.errors[0]
 
 
+async def test_sdk_closes_the_query_when_the_usage_limit_stops_it(monkeypatch):
+    # Live run 3: an open query made asyncio print "aclose(): asynchronous generator is already running".
+    closed = []
+
+    async def query(*, prompt, options):
+        try:
+            yield assistant(TextBlock("limit"), error="rate_limit")
+            yield result()
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    with pytest.raises(UsageLimitError):
+        await llm_mod.SDKRaw()("p", model="claude-sonnet-5-5", tools=[], max_turns=1)
+    assert closed == [True]
+
+
 # --- what the web tools returned (evidence for competitor prices) -----------------------------
 
 SHOP = "https://shop.example.com/p/1"
@@ -386,23 +403,24 @@ async def test_a_raw_call_without_tool_results_gives_none():
 # --- usage per model (review M10) ----------------------------------------------------------
 
 
-def tokens(inp, out, cached=0):
-    return {"input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": cached}
+def tokens(inp, out, cached=0, written=0):
+    return {"input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": written}
 
 
 async def test_usage_adds_up_per_model():
     llm = ClaudeLLM(raw=FakeRaw([
-        ('{"x": 1}', 0, tokens(100, 10, 1000)),
+        ('{"x": 1}', 0, tokens(100, 10, 1000, 400)),
         ("not json", 1, tokens(200, 20, 2000)),  # the repair call below counts as a call too
         ('{"x": 2}', 0, tokens(50, 5)),
-        ('{"x": 3}', 0, tokens(7, 3, 30)),
+        ('{"x": 3}', 0, tokens(7, 3, 30, 5)),
     ]))
     await llm.ask_json("p", M, model="claude-haiku-5-5")
     await llm.ask_json("p", M, model="claude-sonnet-5-5")
     await llm.ask_json("p", M, model="claude-haiku-5-5")
     assert llm.usage == {
-        "claude-haiku-5-5": {"calls": 2, "input_tokens": 107, "output_tokens": 13, "cache_read_input_tokens": 1030},
-        "claude-sonnet-5-5": {"calls": 2, "input_tokens": 250, "output_tokens": 25, "cache_read_input_tokens": 2000},
+        "claude-haiku-5-5": {"calls": 2, **tokens(107, 13, 1030, 405)},
+        "claude-sonnet-5-5": {"calls": 2, **tokens(250, 25, 2000)},
     }
 
 
@@ -414,8 +432,16 @@ async def test_usage_counts_failed_calls_and_ignores_odd_values():
     await llm.ask_json("p", M, model="claude-opus-5-5")
     await llm.ask_json("p", M, model="claude-opus-5-5")
     assert llm.usage == {
-        "claude-opus-5-5": {"calls": 2, "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0},
+        "claude-opus-5-5": {"calls": 2, **tokens(0, 0)},
     }
+
+
+async def test_usage_adds_to_totals_saved_before_cache_writes_were_counted():
+    llm = ClaudeLLM(raw=FakeRaw([('{"x": 1}', 0, tokens(1, 2, 3, 4))]))
+    llm.usage["claude-haiku-5-5"] = {"calls": 5, "input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 30}
+    obj, _ = await llm.ask_json("p", M, model="claude-haiku-5-5")
+    assert obj == M(x=1)
+    assert llm.usage["claude-haiku-5-5"] == {"calls": 6, **tokens(11, 22, 33, 4)}
 
 
 async def test_usage_of_a_raw_call_without_usage_is_counted_as_calls_only():

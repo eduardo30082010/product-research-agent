@@ -752,7 +752,7 @@ async def test_claude_usage_in_the_summary_includes_a_paused_process(tmp_path, w
     assert set(calls) == {SETTINGS.models.extract, SETTINGS.models.research, SETTINGS.models.critic}
     md = report_md(tmp_path)
     for model, n in calls.items():
-        assert (f"{model}: {n:,} calls, {n * 1100:,} tokens in ({n * 1000:,} read from cache), "
+        assert (f"{model}: {n:,} calls, {n * 1100:,} tokens in ({n * 1000:,} read from cache, 0 written to cache), "
                 f"{n * 10:,} tokens out") in md
     conn = open_db(tmp_path)
     saved = db.load_items(conn, 1, pipeline.BUDGET, pipeline.Budget)[-1].usage

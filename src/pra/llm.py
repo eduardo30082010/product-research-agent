@@ -14,6 +14,7 @@ call, so code can check what the model says it read (pricecheck.py). It is never
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -33,7 +34,7 @@ USAGE_LIMIT_PATTERN = re.compile(r"usage limit|limit reached|rate.?limit", re.IG
 # Claude Code's words for a missing, expired or refused sign-in.
 SIGN_IN_PATTERN = re.compile(r"not logged in|please run /login|invalid api key|authentication", re.IGNORECASE)
 SIGN_IN_ERRORS = frozenset({"authentication_failed", "billing_error"})  # AssistantMessage.error values
-USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens")
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 MAX_DETAIL = 300  # characters of an error kept in one summary line
 
 SYSTEM_PROMPT = (
@@ -258,35 +259,38 @@ class SDKRaw:
         text_parts: list[str] = []
         result_text: str | None = None
         try:
-            async for msg in query(prompt=prompt, options=options):
-                if isinstance(msg, RateLimitEvent) and msg.rate_limit_info.status == "rejected":
-                    raise UsageLimitError(f"plan limit: {msg.rate_limit_info.rate_limit_type}")
-                if isinstance(msg, AssistantMessage):
-                    if msg.error == "rate_limit":
-                        raise UsageLimitError("plan limit reported on assistant message")
-                    if msg.error in SIGN_IN_ERRORS:
-                        raise PlanAuthError(msg.error)
-                    for block in msg.content:
-                        name = getattr(block, "name", None)
-                        if name in SEARCH_TOOL_NAMES:
-                            self.last_searches += 1
-                        if name in WEB_TOOL_NAMES:
-                            asked[block.id] = block.input if isinstance(block.input, dict) else {}
-                        if hasattr(block, "text") and isinstance(block.text, str):
-                            text_parts.append(block.text)
-                if isinstance(msg, (AssistantMessage, UserMessage)):
-                    self.last_tool_results += _tool_results(msg, asked)
-                if isinstance(msg, ResultMessage):
-                    if isinstance(msg.usage, dict):
-                        self.last_usage = msg.usage
-                    if msg.is_error:
-                        texts = [msg.result or "", *(msg.errors or [])]
-                        said = next((t for t in texts if SIGN_IN_PATTERN.search(t)), None)
-                        if said is not None:
-                            raise PlanAuthError(said)
-                        if msg.api_error_status == 429 or any(USAGE_LIMIT_PATTERN.search(t) for t in texts):
-                            raise UsageLimitError(msg.result or "plan limit")
-                    result_text = msg.result
+            # A raise inside the loop does not close the query, and an open one logs an asyncio error
+            # when the program ends.
+            async with contextlib.aclosing(query(prompt=prompt, options=options)) as messages:
+                async for msg in messages:
+                    if isinstance(msg, RateLimitEvent) and msg.rate_limit_info.status == "rejected":
+                        raise UsageLimitError(f"plan limit: {msg.rate_limit_info.rate_limit_type}")
+                    if isinstance(msg, AssistantMessage):
+                        if msg.error == "rate_limit":
+                            raise UsageLimitError("plan limit reported on assistant message")
+                        if msg.error in SIGN_IN_ERRORS:
+                            raise PlanAuthError(msg.error)
+                        for block in msg.content:
+                            name = getattr(block, "name", None)
+                            if name in SEARCH_TOOL_NAMES:
+                                self.last_searches += 1
+                            if name in WEB_TOOL_NAMES:
+                                asked[block.id] = block.input if isinstance(block.input, dict) else {}
+                            if hasattr(block, "text") and isinstance(block.text, str):
+                                text_parts.append(block.text)
+                    if isinstance(msg, (AssistantMessage, UserMessage)):
+                        self.last_tool_results += _tool_results(msg, asked)
+                    if isinstance(msg, ResultMessage):
+                        if isinstance(msg.usage, dict):
+                            self.last_usage = msg.usage
+                        if msg.is_error:
+                            texts = [msg.result or "", *(msg.errors or [])]
+                            said = next((t for t in texts if SIGN_IN_PATTERN.search(t)), None)
+                            if said is not None:
+                                raise PlanAuthError(said)
+                            if msg.api_error_status == 429 or any(USAGE_LIMIT_PATTERN.search(t) for t in texts):
+                                raise UsageLimitError(msg.result or "plan limit")
+                        result_text = msg.result
         except (UsageLimitError, ConfigError):
             raise
         except Exception as e:  # what the SDK raises when the CLI fails or ends with an error result
@@ -304,8 +308,8 @@ class ClaudeLLM:
     """ask_json over a raw call, with the one JSON repair retry, failure notes and usage totals.
 
     `errors`: one redacted line per failed call (not the usage limit or a ConfigError, which
-    propagate). `usage`: per model, the number of calls and the input, output and cache-read
-    input tokens the calls reported. `last_tool_results`: what the web tools returned during the
+    propagate). `usage`: per model, the number of calls and the input, output, cache-read and
+    cache-write tokens the calls reported. `last_tool_results`: what the web tools returned during the
     last ask_json call (empty when no tool was used, or when the raw call does not say).
     """
 
@@ -376,7 +380,8 @@ class ClaudeLLM:
         reported = getattr(self.raw, "last_usage", None)
         if isinstance(reported, dict):
             for name in USAGE_FIELDS:
-                totals[name] += _count_of(reported.get(name))
+                # A run saved before a field was counted resumes without it.
+                totals[name] = totals.get(name, 0) + _count_of(reported.get(name))
 
 
 def _count_of(value: Any) -> int:

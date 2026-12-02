@@ -407,10 +407,10 @@ def _whole(value: Any) -> int:
 
 
 def _usage_lines(usage: Any) -> list[str]:
-    """One line per Claude model: calls, tokens in (and how many were read from cache), tokens out.
+    """One line per Claude model: calls, tokens in (and the cache reads and writes in it), tokens out.
 
-    `usage` is ClaudeLLM.usage: per model, calls, input_tokens, output_tokens and
-    cache_read_input_tokens. Tokens in counts the input tokens and the cache reads.
+    `usage` is ClaudeLLM.usage: per model, calls, input_tokens, output_tokens,
+    cache_read_input_tokens and cache_creation_input_tokens. Tokens in counts all but the output.
     """
     if not isinstance(usage, dict):
         return []
@@ -419,10 +419,11 @@ def _usage_lines(usage: Any) -> list[str]:
         totals = usage[model] if isinstance(usage[model], dict) else {}
         calls = _whole(totals.get("calls"))
         cached = _whole(totals.get("cache_read_input_tokens"))
-        tokens_in = _whole(totals.get("input_tokens")) + cached
+        written = _whole(totals.get("cache_creation_input_tokens"))
+        tokens_in = _whole(totals.get("input_tokens")) + cached + written
         word = "call" if calls == 1 else "calls"
-        lines.append(f"{model}: {calls:,} {word}, {tokens_in:,} tokens in ({cached:,} read from cache), "
-                     f"{_whole(totals.get('output_tokens')):,} tokens out")
+        lines.append(f"{model}: {calls:,} {word}, {tokens_in:,} tokens in ({cached:,} read from cache, "
+                     f"{written:,} written to cache), {_whole(totals.get('output_tokens')):,} tokens out")
     return lines
 
 
