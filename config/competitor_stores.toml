@@ -1,4 +1,9 @@
 # Shopify competitor stores, one URL per line in each list.
 us = []
-br = []
+# Verified 2026-12-02 with the agent's own reader: prices in BRL, catalog loads.
+br = [
+  "https://www.casaquetem.com.br",  # home
+  "https://letssports.com.br",  # fitness
+  "https://www.lojascasa.com.br",  # electronics accessories
+]
 discovered = []

@@ -83,3 +83,19 @@ keyless call.
 - Live YouTube (relevance-filtered, extrapolated past 50): "Resistance Loop Bands" [26, 68, 25, 31]
   (steady, no recent growth), "Travel Cable Organizer Bag" [39, 36, 43, 18] (steady and rising).
 - Claude usage, run 1 (no deep dives): Haiku 4 calls, Sonnet 1 call (web leads, 5 searches).
+
+## 2026-12-02: competitor stores
+
+- Searchers found 23 Shopify stores (12 US, 11 BR) whose meta.json currency and products.json checked out.
+  Their checks used a browser-like User-Agent, which they should not have; the agent itself identifies
+  as `pra/0.1 (weekly product research, light use)` and will not disguise itself.
+- Re-checked with the agent's own reader: 20 of 23 answered HTTP 429 to every attempt (products.json),
+  including all 12 US stores. Only 3 BR stores answered: casaquetem.com.br (home), letssports.com.br
+  (fitness), lojascasa.com.br (electronics). Those 3 are now in config/competitor_stores.toml.
+- Not yet known whether the 429s were a short-term limit after the searchers' requests from the same IP
+  or a standing block on automated readers. A later retry with the same honest client will tell.
+- Not added (429): US dgcgadget.myshopify.com, gotta-have-stuff-2.myshopify.com, kitchencentrals.com,
+  organizeit.com, deskerysupply.com, thefitnessoutlet.com, activelifeusa.com, habersport.com,
+  your-gym-my-gym.myshopify.com, knutsoninnovation.myshopify.com, cyberguys.com, myproessentials.com;
+  BR terracasadecor.com.br, decorpremiumbr.com, fc52c5-4.myshopify.com, lemarmagazine.com.br, tryex.com.br,
+  pistaecampo.com.br, dailysetup.com.br, lojafluxotech.com.br.
