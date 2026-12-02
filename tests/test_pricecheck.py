@@ -503,3 +503,23 @@ def test_an_unreadable_price_becomes_unknown_instead_of_failing_the_reply():
 ])
 def test_site_is_the_registrable_host(url, site):
     assert site_of(url) == site
+
+
+@pytest.mark.parametrize("url", [
+    "https://web.archive.org/web/2026/https://shop-a.com/p",
+    "https://archive.ph/abc12",
+    "https://webcache.googleusercontent.com/search?q=cache:shop-a.com/p",
+    "https://shop--a-com.translate.goog/p",
+    "https://r.jina.ai/https://shop-a.com/p",
+    "https://12ft.io/https://shop-a.com/p",
+])
+def test_copies_of_a_page_served_by_another_host_never_confirm_a_price(url):
+    """An archive, cache, translation or reader proxy would be a way around a shop that refuses the agent."""
+    rows, results = [row(url=url)], [page("The current price is $24.99.", url=url)]
+    assert accepted(rows, results) == []
+    assert rejected(rows, results) == {"copy of a page on another host": 1}
+
+
+def test_a_shop_whose_name_only_resembles_a_proxy_is_accepted():
+    url = "https://myarchive.ph-store.com/p"
+    assert accepted([row(url=url)], [page("The current price is $24.99.", url=url)]) == [(url, 24.99)]

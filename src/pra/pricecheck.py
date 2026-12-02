@@ -47,6 +47,14 @@ REFUSED = "page did not open"
 NO_PAGE = "page not in the web tool results"
 NO_NUMBER = "price not on that page"
 REPEATED = "page already has a price"
+COPY = "copy of a page on another host"
+
+# Archives, caches, translators and reader proxies serve copies of other sites' pages. Using one
+# would be a way around a shop that refuses the agent, so none of them can confirm a price.
+_COPY_HOSTS = ("archive.org", "archive.ph", "archive.today", "archive.is", "archive.li", "archive.vn",
+               "archive.md", "archive.fo", "webcache.googleusercontent.com", "translate.goog",
+               "translate.google.com", "cachedview.com", "cc.bingj.com", "r.jina.ai", "12ft.io",
+               "removepaywall.com", "textise.net", "proxysite.com", "croxyproxy.com")
 
 
 class PriceRow(BaseModel):
@@ -116,6 +124,11 @@ def _key(url: str) -> str | None:
 def _page(key: str) -> str:
     """A page without its query: ?variant=2 is another variant of the same page."""
     return key.split("?", 1)[0]
+
+
+def _is_copy(url: str) -> bool:
+    host = _host(url) or ""
+    return any(host == h or host.endswith("." + h) for h in _COPY_HOSTS)
 
 
 def _other_country(url: str, country: Country) -> bool:
@@ -303,6 +316,8 @@ def check_prices(
             rejected[WRONG_CURRENCY] += 1
         elif key is None:
             rejected[NO_LINK] += 1
+        elif _is_copy(url):
+            rejected[COPY] += 1
         elif _other_country(url, country):
             rejected[OTHER_COUNTRY] += 1
         elif _page(key) in refused:
