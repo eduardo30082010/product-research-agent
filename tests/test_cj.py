@@ -9,7 +9,7 @@ import respx
 
 from pra import http
 from pra.http import SourceError, make_client
-from pra.sources.cj import BASE, CJClient
+from pra.sources.cj import BASE, CJClient, _product_url, product_id
 
 FIX = Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
@@ -127,6 +127,65 @@ async def test_cj_skips_product_whose_detail_fails(mock, cj):
     offers = await cj.search("x")
     assert [o.cj_pid for o in offers] == [PID]
     assert len(cj.errors) == 1 and "GONE-PID" in cj.errors[0]
+
+
+async def test_cj_newest_lists_a_category_without_details(mock, cj):
+    rows = [{"pid": "P1", "productNameEn": "Retractable drying rack", "sellPrice": "7.29 -- 8.33"},
+            {"pid": "P2", "productNameEn": None}, {"productNameEn": "No id"}]
+    mock.get("product/list").respond(json=ok({"pageNum": 1, "pageSize": 30, "total": 3, "list": rows}))
+    assert await cj.newest("CAT-1", (6, 30)) == [
+        ("Retractable drying rack", "https://cjdropshipping.com/product/retractable-drying-rack-p-P1.html")]
+    q = mock.calls.last.request.url.params
+    assert dict(q) == {"categoryId": "CAT-1", "minPrice": "6", "maxPrice": "30", "pageNum": "1", "pageSize": "30",
+                       "orderBy": "createAt", "sort": "desc"}
+    assert mock["detail"].call_count == 0
+
+
+async def test_cj_product_by_id(mock, cj):
+    o = await cj.product(PID)
+    assert (o.cj_pid, o.cj_vid, o.cost_usd) == (PID, VID, 58.09)
+    assert mock["detail"].calls.last.request.url.params["pid"] == PID and mock["list"].call_count == 0
+
+
+@pytest.mark.parametrize("code", [1602001, 1602002])
+async def test_cj_product_that_is_gone_is_none_not_a_failure(mock, cj, code):
+    mock["detail"].respond(json={"code": code, "result": False, "message": "Product not found", "data": None})
+    assert await cj.product(PID) is None
+
+
+async def test_cj_product_failure_raises(mock, cj):
+    mock["detail"].respond(json=load("cj_error.json"))
+    with pytest.raises(SourceError):
+        await cj.product(PID)
+
+
+async def test_cj_floor_skips_spare_part_variants(mock, cj):
+    """Without stock data the cheapest variant wins, and that can be a spare part."""
+    body = load("cj_product_query.json")
+    part = copy.deepcopy(body["data"]["variants"][0])
+    part.update(vid="SPARE-PART", variantSellPrice=0.5)
+    body["data"]["variants"].append(part)
+    for v in body["data"]["variants"]:
+        v["inventories"] = None
+    mock["detail"].respond(json=body)
+    assert (await cj.product(PID)).cj_vid == "SPARE-PART"
+    assert (await cj.product(PID, min_cost=6)).cj_vid == VID
+    assert await cj.product(PID, min_cost=60) is None
+    assert (await cj.search("x", min_cost=6))[0].cj_vid == VID
+
+
+async def test_cj_search_sends_the_floor(mock, cj):
+    await cj.search("x")
+    assert "startSellPrice" not in mock["list"].calls.last.request.url.params
+    await cj.search("x", min_cost=6)
+    assert mock["list"].calls.last.request.url.params["startSellPrice"] == "6"
+
+
+def test_product_id_reads_the_link():
+    for pid in (PID, "2611300338491634100"):
+        assert product_id(_product_url(pid, "Wall-P-Hook p 2")) == pid
+    assert product_id("https://cjdropshipping.com/search/yoga.html") is None
+    assert product_id("https://shop.example.com/x-p-1.html") is None
 
 
 async def test_cj_error_code_raises_source_error(mock, cj):

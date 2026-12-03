@@ -12,16 +12,17 @@ import pytest
 import pra.stages.collect as collect_mod
 from fakes import FakeRaw, UsageLimitSignal
 from pra.config import Settings
+from pra.filters import COMMODITY_RULE
 from pra.http import SourceError
 from pra.llm import ClaudeLLM, UsageLimitError
-from pra.models import StoreItem, SupplierOffer
+from pra.models import StoreItem
 from pra.stages import Ctx
 from pra.stages.collect import collect
 
 TODAY = date(2026, 11, 29)
 PROVIDERS = {"cj", "mercadolivre", "shopify", "web"}
 SETTINGS = Settings(
-    seed_keywords={"home": ["storage"], "fitness": ["yoga"], "electronics_accessory": []},
+    cj_categories={"home": {"Storage": "storage"}, "fitness": {"Yoga": "yoga"}, "electronics_accessory": {}},
     mercadolivre_categories={"fitness": "MLB1276"},
 )
 
@@ -42,19 +43,22 @@ class RecordingRaw(FakeRaw):
 
 
 class FakeCJ:
-    def __init__(self, by_keyword=None, error=None, notes=()):
-        self.by_keyword = by_keyword or {}
+    """`by_category` maps a CJ category id to the (title, link) pairs `newest` gives. Other
+    categories have one product without a title, which gives no lead."""
+
+    def __init__(self, by_category=None, error=None, notes=()):
+        self.by_category = by_category or {}
         self.error = error
         self.notes = list(notes)
-        self.calls: list[tuple[str, int]] = []
+        self.calls: list[tuple[str, tuple[float, float]]] = []
         self.errors: list[str] = []
 
-    async def search(self, keyword, page=1, size=20):
-        self.calls.append((keyword, page))
+    async def newest(self, category_id, cost, size=30):
+        self.calls.append((category_id, cost))
         self.errors.extend(self.notes)
         if self.error:
             raise self.error
-        return list(self.by_keyword.get(keyword, []))
+        return list(self.by_category.get(category_id, [offer("untitled", "")]))
 
 
 class FakeML:
@@ -84,11 +88,7 @@ class FakeShopify:
 
 
 def offer(pid, title):
-    return SupplierOffer(
-        cj_pid=pid, cj_vid=pid + "v", title=title, cost_usd=5.0, weight_kg=0.3,
-        stock_by_country={"CN": 500}, image_url=None,
-        url=f"https://cjdropshipping.com/product/item-p-{pid}.html",
-    )
+    return title, f"https://cjdropshipping.com/product/item-p-{pid}.html"
 
 
 def item(store, title, days_old, price=29.9):
@@ -142,7 +142,9 @@ async def test_collect_continues_when_source_fails(tmp_path, shopify):
     store_lead = next(l for l in leads if l.source.provider == "shopify")
     assert store_lead.country == "US" and store_lead.price == 34.0
     assert all(l.country is None for l in leads if l.source.provider == "cj")
-    assert cj.calls == [("storage", 1), ("yoga", 1)]
+    assert cj.calls == [("storage", (6, 30)), ("yoga", (6, 30))]
+    assert {l.source.note for l in leads if l.source.provider == "cj"} == {
+        "CJ new arrival in Storage (home)", "CJ new arrival in Yoga (fitness)"}
     assert ml.calls == ["MLB1276"]
     assert len(ctx.errors) == 1 and "mercadolivre" in ctx.errors[0]
     assert ctx.llm.raw.calls == 0  # no search budget, no web call
@@ -332,7 +334,7 @@ async def test_failing_cj_is_skipped_for_rest_of_run(tmp_path, shopify):
 
     leads = await collect(ctx, stores_path=tmp_path / "stores.toml")
 
-    assert cj.calls == [("storage", 1)]
+    assert cj.calls == [("storage", (6, 30))]
     assert [l.title for l in leads] == ["corda de pular"]
     assert len(ctx.errors) == 1 and "cj" in ctx.errors[0].lower()
 
@@ -388,10 +390,30 @@ async def test_usage_limit_propagates_before_other_sources(tmp_path, shopify):
 
 async def test_duplicate_leads_are_collapsed(tmp_path, shopify):
     same = offer("p1", "Stackable storage bin")
-    settings = Settings(seed_keywords={"home": ["storage", "storage bin"]}, mercadolivre_categories={})
-    cj = FakeCJ({"storage": [same], "storage bin": [same]})
+    settings = Settings(cj_categories={"home": {"Storage": "storage", "Bins": "bins"}}, mercadolivre_categories={})
+    cj = FakeCJ({"storage": [same], "bins": [same]})
     ctx = make_ctx(cj=cj, searches_left=0, settings=settings)
 
     leads = await collect(ctx, stores_path=tmp_path / "stores.toml")
 
     assert len(leads) == 1
+
+
+async def test_empty_cj_category_is_reported_and_the_next_one_is_read(tmp_path, shopify):
+    """CJ answers a wrong category id with an empty list, not an error."""
+    settings = Settings(cj_categories={"home": {"Gone": "old-id", "Storage": "storage"}}, cj_cost_usd=(8, 20))
+    cj = FakeCJ({"old-id": [], "storage": [offer("p1", "Stackable storage bin")]})
+    ctx = make_ctx(cj=cj, searches_left=0, settings=settings)
+
+    leads = await collect(ctx, stores_path=tmp_path / "stores.toml")
+
+    assert [l.title for l in leads] == ["Stackable storage bin"]
+    assert cj.calls == [("old-id", (8, 20)), ("storage", (8, 20))]
+    assert len(ctx.errors) == 1 and "Gone" in ctx.errors[0] and "cj_categories" in ctx.errors[0]
+
+
+async def test_web_prompt_leaves_out_commodities(tmp_path, shopify):
+    """The grouping call would drop such leads, so the web call must not spend searches on them."""
+    ctx = make_ctx(replies=[web_reply()])
+    await collect(ctx, stores_path=tmp_path / "stores.toml")
+    assert COMMODITY_RULE in ctx.llm.raw.prompts[0]

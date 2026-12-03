@@ -72,7 +72,7 @@ BRACE_STORE = "https://brace-store.example.com"
 BRACE = StoreItem(store=BRACE_STORE, title="Upper Back Posture Support Brace", price=42.0, created_at=OLD,
                   url=f"{BRACE_STORE}/products/upper-back-brace")
 
-SETTINGS = Settings(seed_keywords={}, mercadolivre_categories={})
+SETTINGS = Settings(cj_categories={}, mercadolivre_categories={})
 ML_NOTE = "Mercado Livre not configured: Brazil trend and price signals skipped"
 
 
@@ -242,6 +242,16 @@ def make_offer(name: str, weight: float | None) -> SupplierOffer:
     )
 
 
+def own_link(pid: str) -> str:
+    return f"https://cjdropshipping.com/product/lead-p-{pid}.html"
+
+
+def own_offer(pid: str, **update) -> SupplierOffer:
+    """The CJ product of a lead: its title need not share a word with the candidate's name."""
+    return make_offer("Upper Back Brace", 0.3).model_copy(
+        update={"cj_pid": pid, "cj_vid": f"V-{pid}", "url": own_link(pid), **update})
+
+
 DECOY = SupplierOffer(cj_pid="P-decoy", cj_vid="V-decoy", title="Garden Gnome Statue", cost_usd=3.0,
                       weight_kg=0.5, stock_by_country={"CN": 5000}, image_url=None,
                       url="https://cjdropshipping.com/product/garden-gnome-p-decoy.html")
@@ -249,8 +259,12 @@ DECOY = SupplierOffer(cj_pid="P-decoy", cj_vid="V-decoy", title="Garden Gnome St
 
 class FakeCJ:
     def __init__(self, *, forbid=False, no_offers=False, search_error=None, freight_error=None, freight_boom=None,
-                 decoy_only=(), name_misses=(), down=False, fail_for=(), stockless_offers=False):
+                 decoy_only=(), name_misses=(), down=False, fail_for=(), stockless_offers=False, own=None):
         self.forbid = forbid
+        # CJ category products by pid: (title, offer), where the offer can be None (gone) or an exception.
+        self.own = dict(own or {})
+        self.product_calls: list[tuple[str, float]] = []
+        self.search_floors: set[float] = set()
         # Live CJ: product/query variants carry "inventories": null, so offers come back with no
         # stock; only product/stock/queryByVid knows it.
         self.stockless_offers = stockless_offers
@@ -267,8 +281,21 @@ class FakeCJ:
         self.search_calls: list[str] = []
         self.freight_calls: list[tuple[str, str]] = []
 
-    async def search(self, keyword, page=1, size=20):
+    async def newest(self, category_id, cost, size=30):
+        return [(title, own_link(pid)) for pid, (title, _) in self.own.items()]
+
+    async def product(self, pid, min_cost=0):
+        self.product_calls.append((pid, min_cost))
+        if self.forbid:
+            raise AssertionError("CJ products must not be read on this run")
+        offer = self.own[pid][1]
+        if isinstance(offer, Exception):
+            raise offer
+        return offer
+
+    async def search(self, keyword, page=1, size=20, min_cost=0):
         self.search_calls.append(keyword)
+        self.search_floors.add(min_cost)
         if self.forbid:
             raise AssertionError("CJ search must not run on this run")
         if (self.down or keyword.lower() in self.fail_for
@@ -880,6 +907,58 @@ async def test_cj_freight_failures_count_towards_the_breaker(tmp_path, web):
     assert "CJ unavailable: 6" in md and "3 candidate(s) marked 'CJ unavailable'" in md
 
 
+CJ_LEADS = Settings(cj_categories={"fitness": {"Fitness": "F1"}}, mercadolivre_categories={})
+
+
+async def test_a_cj_lead_keeps_its_own_product(tmp_path, web):
+    cj = FakeCJ(own={"P1": ("Posture Corrector", own_offer("P1"))})
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), settings=CJ_LEADS) == 0
+    assert cj.product_calls == [("P1", 6)]  # the cost floor goes with it
+    assert cj.search_calls == [*list(WORLD)[1:], "door stopper door wedge"]  # the others: searched by name
+    assert cj.search_floors == {6}
+    picks = picks_by_name(open_db(tmp_path))
+    assert picks[("Posture Corrector", "US")]["offer"]["cj_pid"] == "P1"
+
+
+async def test_of_several_cj_leads_the_stocked_product_is_used(tmp_path, web):
+    cj = FakeCJ(own={
+        "GONE": ("Posture Corrector", None),
+        "THIN": ("Posture Corrector", own_offer("THIN", stock_by_country={"CN": 3, "GB": 9000})),  # GB never ships
+        "FULL": ("Posture Corrector", own_offer("FULL", stock_by_country={})),  # the stock lookup gives CN: 1500
+        "MORE": ("Posture Corrector", own_offer("MORE")),
+    })
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), settings=CJ_LEADS) == 0
+    assert [pid for pid, _ in cj.product_calls] == ["GONE", "THIN", "FULL"]
+    assert cj.stock_calls == ["V-FULL"]
+    assert picks_by_name(open_db(tmp_path))[("Posture Corrector", "US")]["offer"]["cj_pid"] == "FULL"
+
+
+async def test_without_a_stocked_cj_lead_the_first_product_is_judged(tmp_path, web):
+    thin = {pid: ("Posture Corrector", own_offer(pid, stock_by_country={"CN": 3})) for pid in ("A", "B", "C", "D")}
+    cj = FakeCJ(own=thin)
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), settings=CJ_LEADS) == 0
+    assert [pid for pid, _ in cj.product_calls] == ["A", "B", "C"]  # at most CJ_OWN
+    assert "stock: 2" in report_md(tmp_path)
+    assert {vid for vid, _ in cj.freight_calls if vid.startswith("V-") and len(vid) == 3} == {"V-A"}
+
+
+async def test_a_cj_lead_that_is_gone_is_not_swapped_for_a_search_result(tmp_path, web):
+    cj = FakeCJ(own={"P1": ("Posture Corrector", None)})
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), settings=CJ_LEADS) == 0
+    assert "Posture Corrector" not in cj.search_calls
+    assert "no supplier: 4" in report_md(tmp_path)  # it and the door stopper, in both countries
+
+
+async def test_cj_lead_failures_are_unknown_supply_and_count_towards_the_breaker(tmp_path, web):
+    down = SourceError("CJ product/query: HTTP 503 after 4 attempts", status=503, source="cj")
+    cj = FakeCJ(own={pid: ("Posture Corrector", down) for pid in ("A", "B", "C")})
+    assert await run_once(tmp_path, FakeClaude(), cj, FakeML(), settings=CJ_LEADS) == 0
+    assert cj.search_calls == []  # 3 failures in a row: CJ is not asked again in this stage
+    md = report_md(tmp_path)
+    assert "missing data: 2" in md and "CJ unavailable: 8" in md
+    assert "CJ product A for" in md
+
+
 async def test_source_error_mid_filter_is_recorded_and_run_continues(tmp_path, web):
     down = "https://down-store.example.com"
     web.shop.catalogs = {**CATALOGS, down: SourceError("Shopify: down-store.example.com/products.json: HTTP 503 "
@@ -929,7 +1008,7 @@ async def test_no_exchange_rate_skips_brazil_only(tmp_path, web):
 
 
 async def test_missing_mercado_livre_gives_one_clear_note(tmp_path, web):
-    settings = Settings(seed_keywords={}, mercadolivre_categories={"home": "MLB1574"})
+    settings = Settings(cj_categories={}, mercadolivre_categories={"home": "MLB1574"})
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), None, settings=settings) == 0
 
     md = report_md(tmp_path)
@@ -994,7 +1073,7 @@ async def test_title_matching_is_batched(tmp_path, web, monkeypatch):
 
 
 async def test_signals_keeps_youtube_lookups_for_past_picks_due(tmp_path, web):
-    settings = Settings(seed_keywords={}, mercadolivre_categories={}, caps=Caps(youtube_products=4))
+    settings = Settings(cj_categories={}, mercadolivre_categories={}, caps=Caps(youtube_products=4))
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=NOW - timedelta(days=28),
                           settings=settings) == 0
     web.yt.calls.clear()
@@ -1009,7 +1088,7 @@ async def test_signals_keeps_youtube_lookups_for_past_picks_due(tmp_path, web):
 
 
 async def test_resumed_run_keeps_youtube_budget_for_tracking(tmp_path, web, monkeypatch):
-    settings = Settings(seed_keywords={}, mercadolivre_categories={}, caps=Caps(youtube_products=2))
+    settings = Settings(cj_categories={}, mercadolivre_categories={}, caps=Caps(youtube_products=2))
     earlier = NOW - timedelta(days=28)
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML(), now=earlier, settings=settings) == 0
 

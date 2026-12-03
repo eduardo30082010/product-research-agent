@@ -270,7 +270,9 @@ The values you are most likely to change, with their defaults:
 Two lists replace the default list completely when you set them. Copy the full default from `src/pra/config.py` first, then edit the copy:
 
 - `exclusion_keywords`: words that remove a product (battery, bluetooth, glass and more). Put this line at the top of the file, before any `[section]` line.
-- `[seed_keywords]`: the CJ search words for each category. List all three categories: `home`, `fitness` and `electronics_accessory`.
+- `[cj_categories.home]`, `[cj_categories.fitness]` and `[cj_categories.electronics_accessory]`: the CJ categories whose newest products the run looks at, each as `"name" = "CJ category id"`. Set all three sections. A wrong id gives no products, and the report's errors say so.
+
+`cj_cost_usd = [6, 30]` is the supplier cost in USD, lowest and highest, of the products taken from those categories. The lowest value also applies to every other CJ product. Put this line at the top of the file too. Raising the lowest value leaves fewer cheap, plain goods.
 
 ### Mercado Livre categories
 

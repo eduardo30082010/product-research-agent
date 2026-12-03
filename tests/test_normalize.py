@@ -10,6 +10,7 @@ import pytest
 
 from fakes import FakeLLM, UsageLimitSignal
 from pra.config import Settings
+from pra.filters import COMMODITY_RULE
 from pra.llm import UsageLimitError
 from pra.models import Evidence, RawLead
 from pra.stages import Ctx
@@ -207,3 +208,9 @@ async def test_normalize_uses_the_repaired_reply():
 
     assert [c.name for c in out] == ["Stackable Storage Bin"]
     assert ctx.llm.raw.calls == 2 and ctx.errors == []
+
+
+async def test_grouping_prompt_leaves_out_commodities():
+    ctx = make_ctx([groups()])
+    assert await normalize(ctx, [lead("Plain storage box", "https://cjdropshipping.com/product/a-p-1.html")]) == []
+    assert COMMODITY_RULE in ctx.llm.raw.prompts[0] and ctx.llm.raw.calls == 1

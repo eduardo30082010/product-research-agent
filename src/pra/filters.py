@@ -64,6 +64,16 @@ def keyword_excluded(text: str, keywords: list[str]) -> str | None:
     return None
 
 
+# --- Commodity rule (in the collect and normalise prompts) ---------------------------
+
+COMMODITY_RULE = """\
+Leave out plain commodities: interchangeable goods that many sellers offer and shoppers
+choose by price alone (for example basic phone stands, storage boxes, resistance bands,
+cutting boards, ordinary pans, keycap sets). Keep a product when a function, mechanism or
+design solves a specific problem better than the plain version does. Also leave out
+seasonal and holiday goods (for example Christmas or Halloween) and passing novelties."""
+
+
 # --- Model exclusion check (Haiku) -------------------------------------------------
 
 

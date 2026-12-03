@@ -4,6 +4,8 @@ Endpoints (https://developers.cjdropshipping.com/en/api/api2/), all under BASE:
 - POST authentication/getAccessToken {apiKey}; POST authentication/refreshAccessToken {refreshToken}.
   Tokens live about 180 days; cached in a local JSON file. Other calls send header CJ-Access-Token.
 - GET product/listV2?keyWord=&page=&size=  (50 points) search; items in data.content[].productList[].
+- GET product/list?categoryId=&minPrice=&maxPrice=&pageNum=&pageSize=&orderBy=&sort=  items in
+  data.list[]. It covers far more products than listV2. An unknown category gives an empty list.
 - GET product/query?pid=  (10 points) detail with variants[] (vid, variantWeight in g,
   variantSellPrice in USD, inventories[] {countryCode, totalInventory}).
 - GET product/stock/queryByVid?vid=  (10 points) data[] {countryCode, totalInventoryNum}.
@@ -37,7 +39,12 @@ DEFAULT_MIN_STOCK = 200  # Settings.thresholds.min_stock
 TOKEN_MARGIN = timedelta(hours=1)  # renew a token this long before it expires
 AUTH_ERRORS = {1600001, 1600002}  # invalid or missing access token
 RATE_ERRORS = {1600200}  # "Too much request"
+GONE_ERRORS = {1602001, 1602002}  # product not found, or removed from shelves
 SOURCE = "cj"
+
+
+class ProductGone(SourceError):
+    """CJ answered that it no longer has the product."""
 
 
 @dataclass
@@ -72,13 +79,34 @@ class CJClient:
 
     # --- public API ---
 
-    async def search(self, keyword: str, page: int = 1, size: int = 20) -> list[SupplierOffer]:
+    async def newest(self, category_id: str, cost: tuple[float, float], size: int = 30) -> list[tuple[str, str]]:
+        """(title, product link) of the newest products in a CJ category, supplier cost within `cost` (USD)."""
+        data = await self._call("GET", "product/list", params={
+            "categoryId": category_id, "minPrice": cost[0], "maxPrice": cost[1],
+            "pageNum": 1, "pageSize": size, "orderBy": "createAt", "sort": "desc",
+        })
+        return [(p["productNameEn"], _product_url(p["pid"], p["productNameEn"]))
+                for p in _dicts(data.get("list") if isinstance(data, dict) else None)
+                if p.get("pid") and p.get("productNameEn")]
+
+    async def product(self, pid: str, min_cost: float = 0) -> SupplierOffer | None:
+        """The offer for one CJ product; None when it is gone or has no variant priced at `min_cost` or more."""
+        try:
+            detail = await self._call("GET", "product/query", params={"pid": pid})
+        except ProductGone:
+            return None
+        return _offer(detail if isinstance(detail, dict) else {}, {"id": pid}, min_cost)
+
+    async def search(self, keyword: str, page: int = 1, size: int = 20, min_cost: float = 0) -> list[SupplierOffer]:
         """Products matching `keyword`, one offer per product (its best-stocked variant).
 
         One listV2 call, then one product/query per product. A product whose detail fails or
-        has no priced variant is skipped and noted in `self.errors`.
+        has no variant priced at `min_cost` or more is skipped and noted in `self.errors`.
         """
-        data = await self._call("GET", "product/listV2", params={"keyWord": keyword, "page": page, "size": size})
+        params = {"keyWord": keyword, "page": page, "size": size}
+        if min_cost:
+            params["startSellPrice"] = min_cost
+        data = await self._call("GET", "product/listV2", params=params)
         listings = [
             p for block in _dicts((data or {}).get("content") if isinstance(data, dict) else None)
             for p in _dicts(block.get("productList"))
@@ -93,7 +121,7 @@ class CJClient:
             except SourceError as e:
                 self.errors.append(f"CJ product {pid} skipped: {e}")
                 continue
-            offer = _offer(detail if isinstance(detail, dict) else {}, listing)
+            offer = _offer(detail if isinstance(detail, dict) else {}, listing, min_cost)
             if offer is None:
                 self.errors.append(f"CJ product {pid} skipped: no variant with a price")
                 continue
@@ -181,7 +209,8 @@ class CJClient:
                 rate_retries += 1
                 continue
             message = body.get("message", "") if isinstance(body, dict) else "unexpected reply"
-            raise SourceError(self._scrub(f"CJ {path}: code {code} {message}".strip()), source=SOURCE)
+            error = ProductGone if code in GONE_ERRORS else SourceError
+            raise error(self._scrub(f"CJ {path}: code {code} {message}".strip()), source=SOURCE)
 
     async def _access_token(self) -> str:
         if not self.api_key:
@@ -299,9 +328,20 @@ def _product_url(pid: str, title: str) -> str:
     return f"https://cjdropshipping.com/product/{slug}-p-{pid}.html"
 
 
-def _offer(detail: dict, listing: dict) -> SupplierOffer | None:
-    """Map a product/query detail to one offer: the variant with most stock, then the lowest price."""
-    variants = [v for v in _dicts(detail.get("variants")) if v.get("vid") and _positive(v.get("variantSellPrice"))]
+def product_id(url: str) -> str | None:
+    """The CJ product id in a link made by _product_url, else None."""
+    m = re.fullmatch(r"https://cjdropshipping\.com/product/.*-p-([^/]+)\.html", url)
+    return m and m.group(1)
+
+
+def _offer(detail: dict, listing: dict, min_cost: float = 0) -> SupplierOffer | None:
+    """Map a product/query detail to one offer: the variant with most stock, then the lowest price.
+
+    Variants under `min_cost` do not count: without stock data the cheapest one would win, and
+    that can be a spare part.
+    """
+    variants = [v for v in _dicts(detail.get("variants"))
+                if v.get("vid") and (_positive(v.get("variantSellPrice")) or -1) >= min_cost]
     if not variants:
         return None
     best = max(variants, key=lambda v: (sum(_variant_stock(v).values()), -_positive(v.get("variantSellPrice"))))

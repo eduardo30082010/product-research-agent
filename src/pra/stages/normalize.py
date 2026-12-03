@@ -3,6 +3,7 @@
 1. Leads whose title hits an exclusion keyword are dropped before any model call.
 2. Haiku groups the rest, 50 leads per call, into canonical products: an English
    name, a category, 3-5 search keywords and the indexes of the leads it covers.
+   It leaves out plain commodities and seasonal goods (filters.COMMODITY_RULE).
 3. Candidate.id is the first 12 hex characters of SHA-1 over the lowercased
    canonical name, so the same product found in two batches (or two runs) gets
    one id; its sources are merged, one per URL.
@@ -19,7 +20,7 @@ import json
 
 from pydantic import BaseModel
 
-from pra.filters import keyword_excluded
+from pra.filters import COMMODITY_RULE, keyword_excluded
 from pra.models import Candidate, Category, Evidence, RawLead
 
 BATCH_SIZE = 50
@@ -40,7 +41,7 @@ class GroupReply(BaseModel):
     products: list[ProductGroup]
 
 
-GROUP_RULES = """\
+GROUP_RULES = f"""\
 Group these product leads into canonical products for a dropshipping store.
 The leads come from supplier listings, marketplace trends, competitor stores and web
 pages, in English or Portuguese. Several leads can be the same product: put them in
@@ -54,7 +55,9 @@ For each product give:
 - "keywords": 3 to 5 short English search keywords a shopper would type.
 - "lead_indexes": the "i" values of the leads that are this product.
 
-Use each lead index at most once. Leave out leads that are not a physical product."""
+Use each lead index at most once. Leave out leads that are not a physical product.
+
+{COMMODITY_RULE}"""
 
 
 def candidate_id(name: str) -> str:

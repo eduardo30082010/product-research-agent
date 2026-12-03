@@ -5,7 +5,9 @@ recorded with `db.mark_stage` when it finishes:
 
 1. collect    raw leads (stages.collect).
 2. normalize  canonical candidates (stages.normalize).
-3. filter     per candidate and country (US, BR): a CJ search with the candidate's name, and only
+3. filter     per candidate and country (US, BR): a candidate from a CJ lead keeps that lead's own CJ
+              product (of several leads, one with enough stock) and is never searched by name. For
+              the others, a CJ search with the candidate's name, and only
               when that finds no offer a second one with its first two keywords joined (after
               CJ_BREAKER CJ failures in a row CJ is not asked again in this stage, and the remaining
               candidates get "CJ unavailable"), the offer whose title best matches (none when no
@@ -108,7 +110,7 @@ from pra.models import (
     Verdict,
 )
 from pra.scoring import assign_list, breakdown, confidence, economics_score, prescore
-from pra.sources.cj import CJClient
+from pra.sources.cj import CJClient, product_id
 from pra.sources.fx import ptax_usd_brl
 from pra.sources.mercadolivre import MLClient
 from pra.sources.shopify import fetch_catalog
@@ -154,6 +156,7 @@ MAX_FAILURES = 3  # crashes before a run is closed as failed and the next start 
 TRACE_SOURCE = "pipeline-trace"  # errors-table source of crash tracebacks, kept out of the report
 
 CJ_RESULTS = 10  # CJ results per filter search; each one costs a product/query request
+CJ_OWN = 3  # CJ leads of one candidate asked for their own product, until one has enough stock
 CJ_BREAKER = 3  # CJ failures in a row after which the filter stage stops asking CJ
 ML_RESULTS = 20  # Mercado Livre listings per Brazil price search
 MATCH_BATCH = 10  # candidates per Haiku title-match call (and per Portuguese-terms call)
@@ -726,7 +729,8 @@ async def _cj_search(ctx: Ctx, c: Candidate, text: str, calls: _CJCalls) -> list
     """CJ offers for one search text, asked once per process; None when the search failed."""
     if text not in calls.results:
         try:
-            calls.results[text] = list(await ctx.cj.search(text, page=1, size=CJ_RESULTS))
+            calls.results[text] = list(await ctx.cj.search(text, page=1, size=CJ_RESULTS,
+                                                           min_cost=ctx.settings.cj_cost_usd[0]))
             calls.answered()
         except SourceError as e:
             calls.failed()
@@ -735,9 +739,45 @@ async def _cj_search(ctx: Ctx, c: Candidate, text: str, calls: _CJCalls) -> list
     return calls.results[text]
 
 
-async def _supply(ctx: Ctx, c: Candidate, calls: _CJCalls) -> Supply:
-    if ctx.cj is None:
-        return Supply(id=c.id, failed=True)
+async def _with_stock(ctx: Ctx, c: Candidate, offer: SupplierOffer, calls: _CJCalls) -> SupplierOffer:
+    """Live CJ product details carry "inventories": null, so offers arrive with no stock; only the
+    stock lookup knows it. Asked once, for an offer that may be used."""
+    if not offer.stock_by_country:
+        try:
+            offer = offer.model_copy(update={"stock_by_country": await ctx.cj.stock(offer.cj_vid)})
+            calls.answered()
+        except SourceError as e:
+            calls.failed()
+            ctx.errors.append(f"filter: CJ stock for {c.name!r} failed: {e}")
+    return offer
+
+
+async def _own_supply(ctx: Ctx, c: Candidate, pids: list[str], calls: _CJCalls) -> Supply:
+    """The CJ product of the candidate's own leads: the first with enough stock to ship, else the first.
+
+    A product that is gone is left out. No name search stands in for it: that would swap the product.
+    """
+    first: SupplierOffer | None = None
+    failed = False
+    for pid in pids[:CJ_OWN]:
+        try:
+            offer = await ctx.cj.product(pid, min_cost=ctx.settings.cj_cost_usd[0])
+            calls.answered()
+        except SourceError as e:
+            calls.failed()
+            failed = True
+            ctx.errors.append(f"filter: CJ product {pid} for {c.name!r} failed: {e}")
+            continue
+        if offer is None:
+            continue
+        offer = await _with_stock(ctx, c, offer, calls)
+        if any(offer.stock_by_country.get(cc, 0) >= ctx.settings.thresholds.min_stock for cc in ("CN", *COUNTRIES)):
+            return Supply(id=c.id, offer=offer)
+        first = first or offer
+    return Supply(id=c.id, offer=first, failed=failed and first is None)
+
+
+async def _searched_supply(ctx: Ctx, c: Candidate, calls: _CJCalls) -> Supply:
     offers: list[SupplierOffer] = []
     for text in _cj_queries(c):  # the name, then the first two keywords if the name finds nothing
         found = await _cj_search(ctx, c, text, calls)
@@ -747,17 +787,17 @@ async def _supply(ctx: Ctx, c: Candidate, calls: _CJCalls) -> Supply:
             offers = found
             break
     offer = _best_offer(c, offers) if offers else None
+    return Supply(id=c.id, offer=offer and await _with_stock(ctx, c, offer, calls))
+
+
+async def _supply(ctx: Ctx, c: Candidate, calls: _CJCalls) -> Supply:
+    if ctx.cj is None:
+        return Supply(id=c.id, failed=True)
+    pids = [pid for s in c.sources if s.provider == "cj" and (pid := product_id(s.url))]
+    supply = await (_own_supply(ctx, c, pids, calls) if pids else _searched_supply(ctx, c, calls))
+    offer = supply.offer
     if offer is None:
-        return Supply(id=c.id)
-    if not offer.stock_by_country:
-        # Live CJ product details carry "inventories": null, so search offers arrive with no
-        # stock; only the stock lookup knows it. Ask once, for the offer actually used.
-        try:
-            offer = offer.model_copy(update={"stock_by_country": await ctx.cj.stock(offer.cj_vid)})
-            calls.answered()
-        except SourceError as e:
-            calls.failed()
-            ctx.errors.append(f"filter: CJ stock for {c.name!r} failed: {e}")
+        return supply
     freight: dict[str, Freight | None] = {}
     for country in COUNTRIES:
         try:

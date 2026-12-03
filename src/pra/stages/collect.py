@@ -6,8 +6,8 @@ Order of work:
    competitor stores per country. It runs first, so a plan usage limit pauses the
    run before any other source is spent. Searches used come off ctx.searches_left.
    The prompt's search allowance fits the turn cap and leaves room for one retry.
-2. CJ search, page 1, for each seed keyword of each category (country None: CJ
-   supplies both markets).
+2. The newest products of each configured CJ category, within the supplier cost band
+   (country None: CJ supplies both markets).
 3. Mercado Livre trend terms for each configured category (country BR).
 4. Competitor Shopify stores: the owner's lists in ctx.stores plus the stores the web
    call found. Products added in the last 90 days become leads. Found stores whose
@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 
 from pra.config import ROOT
 from pra.db import redact
+from pra.filters import COMMODITY_RULE
 from pra.http import SourceError
 from pra.llm import UsageLimitError
 from pra.models import Country, Evidence, RawLead, StoreItem
@@ -45,6 +46,7 @@ from pra.models import Country, Evidence, RawLead, StoreItem
 DEFAULT_STORES_PATH = ROOT / "config" / "competitor_stores.toml"
 STORE_WINDOW_DAYS = 90  # store products added this recently count as leads
 STORE_ITEMS_CAP = 50  # newest leads per store, so one big store cannot flood the Haiku batches
+CJ_NEWEST = 30  # products per CJ category: 9 categories fill about 5 Haiku batches
 WEB_MAX_TURNS = 8
 WEB_SEARCH_SHARE = 10  # most searches this stage may spend, retry included; deep research needs the rest
 WEB_PRODUCTS_PER_COUNTRY = 30
@@ -94,6 +96,8 @@ radio (for example stands, mounts, cable organizers, wired gadgets). Leave out
 supplements and anything ingested, cosmetics, baby items, anything with a battery or
 with Bluetooth, Wi-Fi or another radio, clothing and other sized items, glass or
 ceramic items, knives and weapons, and look-alikes of known brands.
+
+{COMMODITY_RULE}
 
 Useful pages: Amazon best-seller and movers lists, TikTok trend pages, Mercado Livre
 best-seller lists, recent news and reviews.
@@ -240,31 +244,33 @@ async def _web(ctx) -> tuple[list[RawLead], dict[Country, list[str]]]:
 
 
 async def _cj(ctx) -> list[RawLead]:
-    pairs = [
-        (category, kw.strip())
-        for category, keywords in ctx.settings.seed_keywords.items()
-        for kw in keywords
-        if kw.strip()
+    groups = [
+        (category, name, cid.strip())
+        for category, ids in ctx.settings.cj_categories.items()
+        for name, cid in ids.items()
+        if cid.strip()
     ]
-    if not pairs:
+    if not groups:
         return []
     if ctx.cj is None:
-        ctx.errors.append("collect: cj: no CJ client; supplier search skipped")
+        ctx.errors.append("collect: cj: no CJ client; supplier leads skipped")
         return []
     leads: list[RawLead] = []
-    for category, keyword in pairs:
+    for category, name, category_id in groups:
         try:
-            offers = await ctx.cj.search(keyword, page=1)
+            products = await ctx.cj.newest(category_id, ctx.settings.cj_cost_usd, size=CJ_NEWEST)
         except UsageLimitError:
             raise
         except Exception as e:
             _fail(ctx, "cj", e, "; CJ skipped for the rest of collect")
             break
-        for offer in offers:
-            title, url = _clean(offer.title), _http_url(offer.url)
+        if not products:  # CJ's answer to a wrong category id, too
+            ctx.errors.append(f"collect: cj: no products in category {name!r}; check its id in cj_categories")
+        for title, link in products:
+            title, url = _clean(title), _http_url(link)
             if not title or not url:
                 continue
-            note = f"CJ supplier listing for '{keyword}' ({category})"
+            note = f"CJ new arrival in {name} ({category})"
             leads.append(RawLead(title=title, source=_evidence(ctx, url, "cj", note)))
     _drain(ctx, ctx.cj, "cj")
     return leads

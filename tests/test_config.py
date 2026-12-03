@@ -97,3 +97,18 @@ def test_settings_file_with_a_byte_order_mark(tmp_path):
     p.write_bytes(codecs.BOM_UTF8 + b"[costs]\nus_duty_rate = 0.25\n")
     s = load_settings(p)
     assert s.costs.us_duty_rate == 0.25
+
+
+def test_default_cj_categories_cover_every_product_category():
+    s = load_settings(Path("does-not-exist.toml"))
+    assert set(s.cj_categories) == {"home", "fitness", "electronics_accessory"}
+    ids = [cid for group in s.cj_categories.values() for cid in group.values()]
+    assert len(ids) == len(set(ids)) == 9 and all(ids)
+    assert s.cj_cost_usd == (6, 30)
+
+
+def test_cj_categories_from_toml(tmp_path):
+    path = tmp_path / "settings.toml"
+    path.write_text('cj_cost_usd = [8, 20]\n[cj_categories.home]\n"Kitchen Storage" = "K-1"\n', encoding="utf-8")
+    s = load_settings(path)
+    assert s.cj_categories == {"home": {"Kitchen Storage": "K-1"}} and s.cj_cost_usd == (8, 20)

@@ -63,11 +63,25 @@ class Settings(BaseModel):
     caps: Caps = Field(default_factory=Caps)
     models: Models = Field(default_factory=Models)
     exclusion_keywords: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUSION_KEYWORDS))
-    seed_keywords: dict[str, list[str]] = Field(default_factory=lambda: {
-        "home": ["kitchen organizer", "storage", "cleaning tool", "home decor"],
-        "fitness": ["resistance band", "yoga", "massage", "workout"],
-        "electronics_accessory": ["phone stand", "cable organizer", "laptop stand", "monitor mount"],
+    # CJ categories whose newest products become leads: name and id from CJ's product/getCategory.
+    cj_categories: dict[str, dict[str, str]] = Field(default_factory=lambda: {
+        "home": {
+            "Kitchen Storage": "56845C3D-4D9E-4729-B5D4-6D7DE310C031",
+            "Bathroom Storage": "B62EE40F-7650-4715-A7A5-BA227540593C",
+            "Cooking Tools": "E448A723-43DC-4BD8-A9AD-2FB9699338B4",
+            "Home Office Storage": "87CF251F-8D11-4DE0-A154-9694D9858EB3",
+        },
+        "fitness": {
+            "Fitness & Bodybuilding": "C20B25A2-348C-48C8-A2C8-FE33749A40DE",
+            "Sports Accessories": "79F47CD1-F813-4B4D-8D21-2B35966FBA66",
+        },
+        "electronics_accessory": {
+            "Holders & Stands": "9170B3F9-5B9C-4C39-8CD6-7DC00E481D47",
+            "Tablet Accessories": "EDC3EDAF-1ED7-4776-8416-E9F8F0A5B4C6",
+            "Camera & Photo Accessories": "A2B55BEF-9B7D-44A0-8E80-A14FFFBBBD94",
+        },
     })
+    cj_cost_usd: tuple[float, float] = (6, 30)  # supplier cost: the band for leads; its floor for every CJ offer
     mercadolivre_categories: dict[str, str] = Field(default_factory=dict)
 
 
