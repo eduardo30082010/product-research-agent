@@ -281,7 +281,7 @@ class FakeCJ:
         self.search_calls: list[str] = []
         self.freight_calls: list[tuple[str, str]] = []
 
-    async def newest(self, category_id, cost, size=30):
+    async def newest(self, category_id, cost, max_kg, size=30):
         return [(title, own_link(pid)) for pid, (title, _) in self.own.items()]
 
     async def product(self, pid, min_cost=0):

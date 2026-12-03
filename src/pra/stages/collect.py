@@ -6,8 +6,8 @@ Order of work:
    competitor stores per country. It runs first, so a plan usage limit pauses the
    run before any other source is spent. Searches used come off ctx.searches_left.
    The prompt's search allowance fits the turn cap and leaves room for one retry.
-2. The newest products of each configured CJ category, within the supplier cost band
-   (country None: CJ supplies both markets).
+2. The newest products of each configured CJ category, within the supplier cost band and
+   the weight limit, that can ship (country None: CJ supplies both markets).
 3. Mercado Livre trend terms for each configured category (country BR).
 4. Competitor Shopify stores: the owner's lists in ctx.stores plus the stores the web
    call found. Products added in the last 90 days become leads. Found stores whose
@@ -258,14 +258,15 @@ async def _cj(ctx) -> list[RawLead]:
     leads: list[RawLead] = []
     for category, name, category_id in groups:
         try:
-            products = await ctx.cj.newest(category_id, ctx.settings.cj_cost_usd, size=CJ_NEWEST)
+            products = await ctx.cj.newest(category_id, ctx.settings.cj_cost_usd,
+                                           ctx.settings.thresholds.max_weight_kg, size=CJ_NEWEST)
         except UsageLimitError:
             raise
         except Exception as e:
             _fail(ctx, "cj", e, "; CJ skipped for the rest of collect")
             break
         if not products:  # CJ's answer to a wrong category id, too
-            ctx.errors.append(f"collect: cj: no products in category {name!r}; check its id in cj_categories")
+            ctx.errors.append(f"collect: cj: no usable products in category {name!r}; check its id in cj_categories")
         for title, link in products:
             title, url = _clean(title), _http_url(link)
             if not title or not url:

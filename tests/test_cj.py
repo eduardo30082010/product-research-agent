@@ -133,12 +133,23 @@ async def test_cj_newest_lists_a_category_without_details(mock, cj):
     rows = [{"pid": "P1", "productNameEn": "Retractable drying rack", "sellPrice": "7.29 -- 8.33"},
             {"pid": "P2", "productNameEn": None}, {"productNameEn": "No id"}]
     mock.get("product/list").respond(json=ok({"pageNum": 1, "pageSize": 30, "total": 3, "list": rows}))
-    assert await cj.newest("CAT-1", (6, 30)) == [
+    assert await cj.newest("CAT-1", (6, 30), 2.0) == [
         ("Retractable drying rack", "https://cjdropshipping.com/product/retractable-drying-rack-p-P1.html")]
     q = mock.calls.last.request.url.params
-    assert dict(q) == {"categoryId": "CAT-1", "minPrice": "6", "maxPrice": "30", "pageNum": "1", "pageSize": "30",
+    assert dict(q) == {"categoryId": "CAT-1", "minPrice": "6", "maxPrice": "30", "pageNum": "1", "pageSize": "60",
                        "orderBy": "createAt", "sort": "desc"}
     assert mock["detail"].call_count == 0
+
+
+async def test_cj_newest_skips_what_cannot_ship_or_is_too_heavy(mock, cj):
+    """Such products never pass the filters, and they would take the places of those that can."""
+    def row(pid, codes, grams):
+        return {"pid": pid, "productNameEn": pid, "shippingCountryCodes": codes, "productWeight": grams}
+
+    rows = [row("UK", ["GB"], "300.00"), row("HEAVY", ["CN", "CN_US"], "2300.00"), row("OK-1", ["CN", "CN_US"], "2000.00"),
+            row("RANGE", ["CN_US", "US"], "100.00-3600.00"), row("UNKNOWN", None, None), row("LATE", ["CN"], "10.00")]
+    mock.get("product/list").respond(json=ok({"list": rows}))
+    assert [title for title, _ in await cj.newest("CAT-1", (6, 30), 2.0, size=3)] == ["OK-1", "RANGE", "UNKNOWN"]
 
 
 async def test_cj_product_by_id(mock, cj):

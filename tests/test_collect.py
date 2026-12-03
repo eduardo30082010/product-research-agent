@@ -53,7 +53,8 @@ class FakeCJ:
         self.calls: list[tuple[str, tuple[float, float]]] = []
         self.errors: list[str] = []
 
-    async def newest(self, category_id, cost, size=30):
+    async def newest(self, category_id, cost, max_kg, size=30):
+        assert max_kg == 2.0  # thresholds.max_weight_kg
         self.calls.append((category_id, cost))
         self.errors.extend(self.notes)
         if self.error:

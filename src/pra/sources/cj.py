@@ -5,7 +5,8 @@ Endpoints (https://developers.cjdropshipping.com/en/api/api2/), all under BASE:
   Tokens live about 180 days; cached in a local JSON file. Other calls send header CJ-Access-Token.
 - GET product/listV2?keyWord=&page=&size=  (50 points) search; items in data.content[].productList[].
 - GET product/list?categoryId=&minPrice=&maxPrice=&pageNum=&pageSize=&orderBy=&sort=  items in
-  data.list[]. It covers far more products than listV2. An unknown category gives an empty list.
+  data.list[] (productWeight in g or a range, shippingCountryCodes of the warehouses). It covers
+  far more products than listV2. An unknown category gives an empty list.
 - GET product/query?pid=  (10 points) detail with variants[] (vid, variantWeight in g,
   variantSellPrice in USD, inventories[] {countryCode, totalInventory}).
 - GET product/stock/queryByVid?vid=  (10 points) data[] {countryCode, totalInventoryNum}.
@@ -39,6 +40,7 @@ DEFAULT_MIN_STOCK = 200  # Settings.thresholds.min_stock
 TOKEN_MARGIN = timedelta(hours=1)  # renew a token this long before it expires
 AUTH_ERRORS = {1600001, 1600002}  # invalid or missing access token
 RATE_ERRORS = {1600200}  # "Too much request"
+WAREHOUSES = {"CN", "US", "BR"}  # freight() ships from China or from the customer's country
 GONE_ERRORS = {1602001, 1602002}  # product not found, or removed from shelves
 SOURCE = "cj"
 
@@ -79,15 +81,22 @@ class CJClient:
 
     # --- public API ---
 
-    async def newest(self, category_id: str, cost: tuple[float, float], size: int = 30) -> list[tuple[str, str]]:
-        """(title, product link) of the newest products in a CJ category, supplier cost within `cost` (USD)."""
+    async def newest(self, category_id: str, cost: tuple[float, float], max_kg: float,
+                     size: int = 30) -> list[tuple[str, str]]:
+        """(title, product link) of the newest products in a CJ category, supplier cost within `cost` (USD).
+
+        Twice `size` are read, to leave out those over `max_kg` and those only in a warehouse that
+        ships to neither country. Unknown weights and warehouses stay in: the filters check them.
+        """
         data = await self._call("GET", "product/list", params={
             "categoryId": category_id, "minPrice": cost[0], "maxPrice": cost[1],
-            "pageNum": 1, "pageSize": size, "orderBy": "createAt", "sort": "desc",
+            "pageNum": 1, "pageSize": size * 2, "orderBy": "createAt", "sort": "desc",
         })
         return [(p["productNameEn"], _product_url(p["pid"], p["productNameEn"]))
                 for p in _dicts(data.get("list") if isinstance(data, dict) else None)
-                if p.get("pid") and p.get("productNameEn")]
+                if p.get("pid") and p.get("productNameEn")
+                and (_number(p.get("productWeight")) or 0) <= max_kg * 1000
+                and (not p.get("shippingCountryCodes") or WAREHOUSES & set(p["shippingCountryCodes"]))][:size]
 
     async def product(self, pid: str, min_cost: float = 0) -> SupplierOffer | None:
         """The offer for one CJ product; None when it is gone or has no variant priced at `min_cost` or more."""
@@ -123,7 +132,7 @@ class CJClient:
                 continue
             offer = _offer(detail if isinstance(detail, dict) else {}, listing, min_cost)
             if offer is None:
-                self.errors.append(f"CJ product {pid} skipped: no variant with a price")
+                self.errors.append(f"CJ product {pid} skipped: no variant with a usable price")
                 continue
             offers.append(offer)
         return offers

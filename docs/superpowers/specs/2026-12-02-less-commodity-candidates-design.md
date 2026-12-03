@@ -36,6 +36,7 @@ The store needs products it can charge well for over the long term. In run 3, 21
 - The product is found again by the CJ id inside the lead's own link, so no saved record changes shape.
 - The cost floor also applies to the variant: a USD 0.50 spare-part variant never stands in for the product.
 - At most 3 CJ leads per candidate are asked for a product. If none can be used, the candidate has no supplier. It is not searched by name, because that is how products got swapped.
+- Each category gives up to 30 leads out of its 60 newest, without the ones over the weight limit or only in a warehouse that ships to neither country. In the live check 26 of 62 candidates were one or the other, so they could never pass. CJ's list reply matched the real warehouse in 62 of 62 and the weight in 61 of 62.
 - The web research prompt gets the same commodity rule, so its leads are not thrown away afterwards.
 
 ## Known effects
@@ -43,4 +44,5 @@ The store needs products it can charge well for over the long term. In run 3, 21
 - Cheap items that passed before (Laptop stand at USD 4.07, Sports Bag at USD 1.65) no longer become candidates from CJ.
 - In a test on 48 new products, 16 passed the US filters and 0 passed Brazil, at estimated prices. Shipped from abroad, product plus shipping must stay under about USD 19.60 for Brazil, so its list will be mostly empty.
 - More candidates may pass the filters, and each one gets one Haiku exclusion check.
+- Live check on 2026-12-02, before that last change: 270 leads gave 62 candidates (5 Haiku calls). 24 passed the US filters and 2 the Brazil filters, at estimated prices. Some plain items still got through (Laptop Stand, Pepper Grinder).
 - New products often have little stock and few YouTube videos.
