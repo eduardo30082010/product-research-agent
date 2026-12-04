@@ -252,6 +252,19 @@ async def test_quota_exceeded_is_source_error_without_key():
     assert not leaked(err.value, KEY)
 
 
+async def test_daily_search_limit_says_so():
+    """The "Search Queries per day" limit comes back as 429, not as 403 (live reply, 2026-12-03)."""
+    with respx.mock:
+        route = respx.get(url__startswith=SEARCH_URL).respond(429, json={"error": {"code": 429}})
+        async with make_client() as c:
+            with pytest.raises(http.SourceError) as err:
+                await quarter_counts(c, KEY, QUERY, TODAY)
+    assert route.call_count == 4  # get_json retries a 429 first
+    assert err.value.status == 429
+    assert "HTTP 429" in str(err.value) and "daily search limit" in str(err.value)
+    assert not leaked(err.value, KEY)
+
+
 @pytest.mark.parametrize(
     "reply, calls",
     [

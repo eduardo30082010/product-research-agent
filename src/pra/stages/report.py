@@ -43,6 +43,11 @@ MISSING_EVIDENCE = {
         "Missing evidence: a first signal within the last 90 days with fast growth."
     ),
 }
+YOUTUBE_STOPPED = "YouTube lookups stopped"  # in the run's error line (pipeline), read here
+YOUTUBE_STOPPED_NOTE = (
+    "YouTube stopped answering before every product was checked (see Errors), and a product without "
+    "YouTube data cannot enter a list. This list may be short for that reason."
+)
 US_PROVEN_NOTE = (
     "There is no free US search trend history, so US Proven picks are rare. The agent's own "
     "history helps a little: a product that passed the filters in at least 4 earlier completed "
@@ -353,13 +358,13 @@ def _pick_view(p: Pick, today: date) -> dict:
 
 
 def _list_note(n: int, list_key: str, country: str, limit: int, researched: int = 0, kept: int = 0,
-               dropped: int = 0) -> list[str]:
+               dropped: int = 0, youtube_stopped: bool = False) -> list[str]:
     """The note on a list with fewer than `limit` picks: why it is short.
 
     `researched` is how many products were researched for this list, `kept` how many of them the
     critic kept, `dropped` how many repricing dropped before the critic. A list that repricing or the
     critic emptied says so, without blaming missing evidence; the missing-evidence lines appear only
-    when fewer products than the list holds got that far.
+    when fewer products than the list holds got that far, and YouTube answered to the end.
     """
     if n >= limit:
         return []
@@ -380,7 +385,9 @@ def _list_note(n: int, list_key: str, country: str, limit: int, researched: int 
                  f"researched for this list, {', '.join(causes)} (reasons below)."]
     else:
         lines = [f"Only {n} {word} met the evidence bar this week."]
-    if researched < limit:
+    if researched < limit and youtube_stopped:
+        lines.append(YOUTUBE_STOPPED_NOTE)
+    elif researched < limit:
         lines.append(MISSING_EVIDENCE[list_key])
         if list_key == "proven" and country == "US":
             lines.append(US_PROVEN_NOTE)
@@ -509,6 +516,7 @@ def build_view(
     """Template data. The list cap comes from settings.caps.picks_per_list; there is no default."""
     picks_per_list = settings.caps.picks_per_list
     researched = _researched_rows(summary)
+    youtube_stopped = any(YOUTUBE_STOPPED in str(e) for e in (summary.get("errors") or []))
     countries = []
     for code, name, currency in COUNTRIES:
         lists = []
@@ -523,7 +531,8 @@ def build_view(
                 "picks": [_pick_view(p, today) for p in chosen],
                 "note": _list_note(len(chosen), key, code, picks_per_list, researched=len(mine),
                                    kept=sum(1 for row in mine if row.get("kept")),
-                                   dropped=sum(1 for row in mine if row.get("dropped"))),
+                                   dropped=sum(1 for row in mine if row.get("dropped")),
+                                   youtube_stopped=youtube_stopped),
             })
         countries.append({"code": code, "name": name, "currency": currency, "lists": lists})
     return _redact_tree({

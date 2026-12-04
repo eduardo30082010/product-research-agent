@@ -1034,14 +1034,17 @@ async def test_missing_youtube_key_refuses_before_any_claude_call(tmp_path, web,
     assert "YOUTUBE_API_KEY" in capsys.readouterr().out
 
 
-async def test_youtube_key_or_quota_error_stops_lookups(tmp_path, web, monkeypatch):
-    yt = FakeYouTube(fail_status=403)
+@pytest.mark.parametrize("status", [403, 429])
+async def test_youtube_key_or_quota_error_stops_lookups(tmp_path, web, monkeypatch, status):
+    yt = FakeYouTube(fail_status=status)
     monkeypatch.setattr(pipeline, "quarter_counts", yt)
     assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 0
 
-    assert len(yt.calls) == 1  # a 403 will not fix itself within the run
+    assert len(yt.calls) == 1  # it will not fix itself within the run
     md = report_md(tmp_path)
-    assert "HTTP 403" in md and "YouTube lookups stopped" in md
+    assert f"HTTP {status}" in md and "YouTube lookups stopped" in md
+    # The lists are empty because YouTube stopped, so they do not blame the products.
+    assert "YouTube stopped answering" in md and "Missing evidence" not in md
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "done" and picks_in_db(conn) == []
 

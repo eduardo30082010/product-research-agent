@@ -4,7 +4,8 @@ Endpoint: GET https://www.googleapis.com/youtube/v3/search (search.list) with pa
 type=video, maxResults=50, order=date, relevanceLanguage=en, q, publishedAfter, publishedBefore
 and key. One call per window, each costing 100 quota units, so 4 windows cost 400 units per
 product and the 24-product cap (Settings.caps.youtube_products) uses 9,600 of the free 10,000
-units a day.
+units a day. Google also allows 100 searches a day per project (seen live on 2026-12-03, sent as
+HTTP 429): the cap uses 96. The quota day starts at midnight US Pacific time.
 
 The query is the product name. YouTube also returns videos that only loosely match it, so a video
 counts only when its title (HTML entities decoded, case ignored) holds every relevance term of the
@@ -182,6 +183,8 @@ def _describe(e: Exception) -> str:
     status = getattr(e, "status", None)
     if status == 403:  # quotaExceeded, or the key may not call the YouTube API
         return "YouTube search: HTTP 403, daily quota exceeded or API key not allowed"
+    if status == 429:  # "Search Queries per day"; get_json has already waited and retried
+        return "YouTube search: HTTP 429, daily search limit used up"
     if status == 400:  # keyInvalid comes back as 400, as do bad parameters
         return "YouTube search: HTTP 400, API key not valid or bad request"
     return f"YouTube: {e}"

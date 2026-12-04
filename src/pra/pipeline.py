@@ -170,7 +170,7 @@ CJ_UNAVAILABLE = "CJ unavailable"  # CJ was not asked: it failed CJ_BREAKER time
 EXCLUDED = "excluded"
 # Hard-filter reasons that do not depend on the selling price; they are checked before any price lookup.
 PRICE_FREE = frozenset({"missing data", "weight", "stock", "delivery days"})
-YOUTUBE_STOP_STATUSES = (400, 403)  # key not valid or daily quota used up: later lookups fail too
+YOUTUBE_STOP_STATUSES = (400, 403, 429)  # key not valid or daily limit used up: later lookups fail too
 
 ML_NOTE = "Mercado Livre not configured: Brazil trend and price signals skipped"
 YT_MISSING = (
@@ -1132,7 +1132,7 @@ async def _youtube(ctx: Ctx, passing: list[Screened]) -> dict[str, list[int] | N
             ctx.errors.append(f"signals: YouTube lookup for {query!r} failed: {e}")
             if e.status in YOUTUBE_STOP_STATUSES:
                 ctx.youtube_left = 0  # tracking past picks would fail the same way
-                ctx.errors.append(f"signals: YouTube lookups stopped for the rest of the run after HTTP "
+                ctx.errors.append(f"signals: {report_stage.YOUTUBE_STOPPED} for the rest of the run after HTTP "
                                   f"{e.status} (API key not valid or daily quota used up)")
                 break
     return counts

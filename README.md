@@ -163,7 +163,7 @@ Without it no product can qualify for a list, because YouTube history is the dur
 5. Edit the new key. Under **API restrictions**, choose **Restrict key**, select **YouTube Data API v3**, and click **Save**.
 6. Copy the key into `YOUTUBE_API_KEY`.
 
-The free quota is 10,000 units a day. The agent uses at most about 9,600 per run, so do not start two runs on the same day.
+Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). So a run on Saturday after 05:00 uses up the searches of the Sunday 02:00 run.
 
 ### 3. Mercado Livre (optional)
 
@@ -264,7 +264,7 @@ The values you are most likely to change, with their defaults:
   - `max_weight_kg = 2.0`, `max_days_us = 12` and `max_days_br = 15` (delivery days), `min_stock = 200` (supplier units).
 - `[caps]`
   - `deep_dives = 15` and `web_searches = 40`: how much Claude research one run may do. Lower them if a run uses too much of your plan.
-  - `youtube_products = 24`: products checked on YouTube per run. Each one uses 400 quota units, so do not go above 24.
+  - `youtube_products = 24`: products checked on YouTube per run. Each one uses 4 searches, and Google allows 100 a day, so do not go above 24.
   - `picks_per_list = 5` and `ad_test_budget_usd = 50`.
 
 Two lists replace the default list completely when you set them. Copy the full default from `src/pra/config.py` first, then edit the copy:
@@ -312,7 +312,7 @@ A start that does nothing ends with 0 when this week's run finished, with 78 or 
 
   If it is set for the whole PC, run the same command with `'Machine'` instead of `'User'`, in a PowerShell window opened as administrator.
 - **A key is missing (exit code 78).** Run `uv run pra check-keys`. Add the missing key to `.env`. Without `CJ_API_KEY` there are no supplier products. Without `YOUTUBE_API_KEY` no product can qualify for a list, so the run does not start.
-- **YouTube says the daily quota is exceeded.** The quota of 10,000 units renews every day. One run uses up to about 9,600, so do not start two new runs on one day. A run that goes on from where it stopped does not look up again what it already looked up.
+- **YouTube says the daily quota or search limit is used up (HTTP 403 or 429).** It renews at midnight US Pacific time (05:00 in Brasília, 04:00 during US summer time). One run uses up to 96 of the 100 searches, so do not start two new runs in one Google day. The lists of such a run say that YouTube stopped: start a new run after the limit renews. A run that goes on from where it stopped does not look up again what it already looked up.
 - **Mercado Livre stops working after about 6 months.** The Mercado Livre sign-in has expired. It also expires after 4 months without use, or when you change your Mercado Livre password or the app's Secret Key. Run `uv run pra ml-auth` again.
 - **The PC was off on Sunday.** The run should start by itself soon after you turn the PC on and sign in, and it gets the same retries. Wait about 15 minutes, then look in the log. If no run started, run `scripts\run_now.ps1`.
 - **"uv was not found".** Install uv (setup step 1), open a new PowerShell window, and run `scripts\register_task.ps1` again.
