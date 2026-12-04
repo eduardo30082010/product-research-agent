@@ -1,4 +1,4 @@
-"""Command line: `pra spike` checks the plan setup, `pra run` runs the weekly pipeline,
+"""Command line: `pra spike` checks the plan setup, `pra run` runs the daily pipeline,
 `pra ml-auth` connects Mercado Livre once, and `pra check-keys` shows which keys are set."""
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="pra")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("spike", help="check models and web search on the Claude plan")
-    sub.add_parser("run", help="run the weekly research pipeline")
+    sub.add_parser("run", help="run the daily research pipeline")
     auth = sub.add_parser("ml-auth", help="connect Mercado Livre once, through your browser")
     auth.add_argument("--no-pkce", action="store_true", help=ml_auth.NO_PKCE_HELP)
     sub.add_parser("check-keys", help="show which keys in .env are set, without their values")

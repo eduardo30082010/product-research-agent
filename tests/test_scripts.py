@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -234,19 +234,18 @@ def test_register_script_holds_the_schedule_rules():
     text = REGISTER.read_text(encoding="ascii")
     required = {
         "task name": r"'ProductResearchAgent'",
-        "Sunday": r"-DaysOfWeek\s+Sunday\b",
-        "02:00": r"'02:00'",
+        "daily": r"-Daily\s+-DaysInterval\s+1\b",
+        "05:30": r"'05:30'",
         "RestartCount 4": r"-RestartCount\s+4\b",
         "Hours 5": r"-RestartInterval\s+\(New-TimeSpan\s+-Hours\s+5\)",
         "6 hour limit": r"-ExecutionTimeLimit\s+\(New-TimeSpan\s+-Hours\s+6\)",
         "missed run": r"-StartWhenAvailable\b",
         "one copy at a time": r"-MultipleInstances\s+IgnoreNew\b",
         # Task Scheduler's restart-on-failure acts only when a task cannot start, so the
-        # retries come from the Sunday start repeating every 5 hours. The repeats last as long
-        # as a paused run can be resumed (3 days), so a start after a missed Sunday is retried
-        # too; the command itself allows 5 starts a week.
+        # retries come from the 05:30 start repeating every 5 hours, up to 01:30, inside one run
+        # day (05:00 to 05:00); the command itself allows 5 starts a day.
         "repeat every 5 hours": r"-RepetitionInterval\s+\(New-TimeSpan\s+-Hours\s+5\)",
-        "repeat for 3 days": r"-RepetitionDuration\s+\(New-TimeSpan\s+-Days\s+3\)",
+        "repeat for 21 hours": r"-RepetitionDuration\s+\(New-TimeSpan\s+-Hours\s+21\)",
         "repeats never stop a run": r"\.StopAtDurationEnd\s*=\s*\$false",
         "Interactive": r"-LogonType\s+Interactive\b",
         "ANTHROPIC_API_KEY": r"ANTHROPIC_API_KEY",
@@ -276,14 +275,14 @@ def test_register_dry_run_prints_the_command_line(register_dry_run):
     assert re.match(r'"[^"]*\\cmd\.exe" /d /v:on /s /c "', line, re.IGNORECASE), line
     assert f'"{register_dry_run["uv"]}" run pra run >> "{logs}\\run-!PRA_DAY!.log" 2>&1' in line, line
     for note in ("done", "failed", "starts"):
-        assert f'"{logs}\\week-!PRA_WEEK!.{note}"' in line, note
+        assert f'"{logs}\\day-!PRA_RUNDAY!.{note}"' in line, note
     assert f'9>> "{logs}\\run.lock"' in line, line
     assert "Get-Date -Date $t -Format yyyyMMdd" in line, line
     assert line.endswith('exit !PRA_RC!"'), line
     assert re.search(r"^Start in:\s+" + re.escape(str(ROOT)) + r"\s*$", out, re.MULTILINE), out
     for value in (
-        "LogonType=Interactive", "DaysOfWeek=Sunday", "WeeksInterval=1", "T02:00:00",
-        "RepetitionInterval=PT5H", "RepetitionDuration=P3D", "StopAtDurationEnd=False",
+        "LogonType=Interactive", "DaysInterval=1", "T05:30:00",
+        "RepetitionInterval=PT5H", "RepetitionDuration=PT21H", "StopAtDurationEnd=False",
         "RestartCount=4", "RestartInterval=PT5H", "ExecutionTimeLimit=PT6H",
         "StartWhenAvailable=True", "MultipleInstances=IgnoreNew",
     ):
@@ -355,9 +354,9 @@ FAKE_UV_SCRIPT = "\r\n".join([
 ]) + "\r\n"
 
 UV_RAN = "fake uv args: run pra run"
-SKIP_DONE = "Skipped: this week has a finished run."
-SKIP_FAILED = "Skipped: this week has a run that stopped with exit code"
-SKIP_STARTS = "Skipped: the run was started 5 times this week."
+SKIP_DONE = "Skipped: a run finished today."
+SKIP_FAILED = "Skipped: today has a run that stopped with exit code"
+SKIP_STARTS = "Skipped: the run was started 5 times today."
 SKIP_BUSY = "Skipped: another run is going."
 STOPPED_SETUP = "Stopped: a setup or sign-in problem"  # logged after exit code 78
 STOPPED_FAILED = "Failed: the run stopped with an error 3 times and is closed"  # after 1 or another code
@@ -380,34 +379,35 @@ def sandbox_project(no_real_task, no_api_key_outside_process, tmp_path):
     return project, env
 
 
-def _week_key(day: date) -> str:
-    """yyyyMMdd of the Sunday that starts the week of `day`, as the command names its notes."""
-    return f"{day - timedelta(days=(day.weekday() + 1) % 7):%Y%m%d}"
+def _day_key(now: datetime) -> str:
+    """yyyyMMdd of the run day `now` falls in, as the command names its notes: a run day goes
+    from 05:00 to 05:00, YouTube's quota day in Brasilia."""
+    return f"{now - timedelta(hours=5):%Y%m%d}"
 
 
-def test_week_key_is_the_sunday_of_the_week():
-    assert _week_key(date(2026, 11, 29)) == "20261129"  # a Sunday
-    assert _week_key(date(2026, 11, 30)) == "20261129"  # Monday
-    assert _week_key(date(2026, 12, 5)) == "20261129"  # Saturday
-    assert _week_key(date(2026, 12, 6)) == "20261206"  # the next Sunday
+def test_day_key_starts_at_five_in_the_morning():
+    assert _day_key(datetime(2026, 12, 4, 5, 30)) == "20261204"  # the daily start
+    assert _day_key(datetime(2026, 12, 4, 23, 59)) == "20261204"
+    assert _day_key(datetime(2026, 12, 5, 1, 30)) == "20261204"  # the last retry, after midnight
+    assert _day_key(datetime(2026, 12, 5, 5, 0)) == "20261205"
 
 
 class RunFiles(NamedTuple):
-    log: Path      # one per day: data\logs\run-<day>.log
-    done: Path     # one per week, named after its Sunday: data\logs\week-<Sunday>.done
+    log: Path      # one per calendar day: data\logs\run-<day>.log
+    done: Path     # one per run day: data\logs\day-<run day>.done
     failed: Path
     starts: Path
 
 
-def _run_files(project: Path) -> RunFiles:
+def _run_files(project: Path, now: datetime | None = None) -> RunFiles:
     logs = project / "data" / "logs"
-    today = date.today()
-    week = _week_key(today)
+    now = now or datetime.now()
+    day = _day_key(now)
     return RunFiles(
-        log=logs / f"run-{today:%Y%m%d}.log",
-        done=logs / f"week-{week}.done",
-        failed=logs / f"week-{week}.failed",
-        starts=logs / f"week-{week}.starts",
+        log=logs / f"run-{now:%Y%m%d}.log",
+        done=logs / f"day-{day}.done",
+        failed=logs / f"day-{day}.failed",
+        starts=logs / f"day-{day}.starts",
     )
 
 
@@ -506,7 +506,7 @@ def test_scheduled_command_does_not_retry_a_run_that_needs_the_owner(sandbox_pro
                                                                     skip_code):
     # Review I1: exit code 75 covers every stop the next start can resume from (usage limit,
     # crash, busy). 78 (a setup or sign-in problem) and 1 (closed after 3 crashes) cannot be fixed
-    # by retrying, so the task stops for the week and the log says why and what to do.
+    # by retrying, so the task stops for the day and the log says why and what to do.
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = str(exit_code)
     command = _scheduled_command(project, env, tmp_path)
@@ -539,7 +539,7 @@ def test_scheduled_command_retries_a_resumable_stop_without_a_failed_note(sandbo
 
 
 @needs_powershell
-def test_scheduled_command_skips_for_the_rest_of_the_week_once_a_run_finished(sandbox_project, tmp_path):
+def test_scheduled_command_skips_for_the_rest_of_the_day_once_a_run_finished(sandbox_project, tmp_path):
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = "0"
     command = _scheduled_command(project, env, tmp_path)
@@ -553,25 +553,8 @@ def test_scheduled_command_skips_for_the_rest_of_the_week_once_a_run_finished(sa
 
 
 @needs_powershell
-def test_scheduled_command_skips_when_the_run_finished_on_an_earlier_day_of_the_week(
-    sandbox_project, tmp_path
-):
-    # Review finding: the repeats go on for 3 days, so the finished-run note belongs to the
-    # week (named after its Sunday), not to the day the run finished.
-    project, env = sandbox_project
-    env["FAKE_UV_EXIT"] = "0"
-    command = _scheduled_command(project, env, tmp_path)
-    files = _run_files(project)
-    _write_note(files.done, "done\r\n", days_ago=1)
-    assert _start_like_task_scheduler(command, project, env)[0] == 0
-    text = _log_text(files)
-    assert UV_RAN not in text
-    assert SKIP_DONE in text
-
-
-@needs_powershell
-def test_scheduled_command_stops_after_five_starts_in_a_week(sandbox_project, tmp_path):
-    # Spec section 12: up to 4 retries. With repeats for 3 days the command counts the starts.
+def test_scheduled_command_stops_after_five_starts_in_a_day(sandbox_project, tmp_path):
+    # Spec section 12: up to 4 retries. The command counts the starts of the run day.
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = "75"
     command = _scheduled_command(project, env, tmp_path)
@@ -606,7 +589,7 @@ def test_a_second_start_does_nothing_while_a_run_is_going(sandbox_project, tmp_p
 
 @needs_powershell
 def test_scheduled_start_does_nothing_while_run_now_is_running(sandbox_project, tmp_path):
-    # Review finding: after a missed Sunday the owner may start run_now.ps1, and minutes later
+    # Review finding: after a missed start the owner may start run_now.ps1, and minutes later
     # Task Scheduler starts the missed run. The second start must not run at the same time.
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = "0"
@@ -641,7 +624,7 @@ def test_scheduled_command_says_so_when_the_log_folder_cannot_be_made(sandbox_pr
 
 @needs_powershell
 def test_run_now_refuses_while_a_run_is_going(sandbox_project, tmp_path):
-    # The weekly task is not registered here, so only the run lock can show the running run.
+    # The daily task is not registered here, so only the run lock can show the running run.
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = "0"
     started, release = _waiting_uv(env, tmp_path)
@@ -726,15 +709,15 @@ def test_run_now_does_not_start_a_second_run_on_the_same_day(sandbox_project, tm
 
 
 @needs_powershell
-def test_run_now_runs_when_this_weeks_run_finished_on_an_earlier_day(sandbox_project, tmp_path):
+def test_run_now_runs_when_the_run_finished_on_an_earlier_day(sandbox_project, tmp_path):
     project, env = sandbox_project
     env["FAKE_UV_EXIT"] = "0"
     files = _run_files(project)
-    _write_note(files.done, "done\r\n", days_ago=2)
+    _write_note(_run_files(project, datetime.now() - timedelta(days=1)).done, "done\r\n")
     code, out = _run_script(project / "scripts" / RUN_NOW.name, "-NoPause", env=env, cwd=tmp_path)
     assert code == 0, out
     assert _log_text(files).count(UV_RAN) == 1
-    assert date.fromtimestamp(files.done.stat().st_mtime) == date.today()
+    assert files.done.exists()
 
 
 # --- README --------------------------------------------------------------------------------
@@ -771,12 +754,12 @@ def test_readme_names_the_commands_and_scripts():
 
 
 def test_readme_matches_the_retry_and_overlap_rules():
-    # Review findings: the retries last 3 days so a late first start is retried too, and two runs
+    # Review findings: a paused run is retried every 5 hours inside its run day, and two runs
     # never overlap. Review I1: exit code 75 (usage limit or an error the run resumes from) is
     # retried and resumed; 78 (setup or sign-in) and 1 (closed after 3 errors) are not retried.
     text = _readme()
     for needed in (
-        "every 5 hours for 3 days",
+        "again every 5 hours, up to 01:30",
         "up to 4 times",
         "or stopped with an error (exit code 75), is tried again 5 hours later",
         "(exit code 78), such as a missing key or an expired Claude sign-in, is not tried again by itself",
@@ -784,8 +767,8 @@ def test_readme_matches_the_retry_and_overlap_rules():
         "**Exit code 78 (setup or sign-in problem).**",
         "`0x4E` is 78",
         "Two runs never go at the same time",
-        "If the PC was off on Sunday, you do not need this script",
-        "data\\logs\\week-<yyyyMMdd>.done",
+        "If the PC was off at 05:30, you do not need this script",
+        "data\\logs\\day-<yyyyMMdd>.done",
     ):
         assert needed in text, needed
     for wrong in (
@@ -827,9 +810,9 @@ def test_readme_promises_no_more_than_own_history_and_tracking_do():
     # lists a product by itself; past picks re-check YouTube, competitor stores and CJ stock only.
     text = _readme()
     for needed in (
-        "at least 4 earlier completed weekly runs",
+        "at least 4 earlier weeks with a completed run",
         "never puts a product in a list by itself",
-        "Seen in N earlier weekly runs",
+        "Seen in N earlier weeks",
         "It re-checks YouTube and the competitor stores (then and now) and the CJ supplier stock (now)",
         "Mercado Livre sold counts are not checked again",
         "estimated videos per 90 days",

@@ -76,7 +76,7 @@ class Signals(BaseModel):
     ml_sold: int | None = None
     first_seen: date | None = None
     providers: set[str] = set()
-    history_weeks: int | None = None  # earlier completed weekly runs in which this product passed the filters
+    history_weeks: int | None = None  # earlier weeks with a completed run in which this product passed the filters
 
 
 class ScoreBreakdown(BaseModel):

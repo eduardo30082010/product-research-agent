@@ -255,18 +255,37 @@ PASSED_STAGE = "signals"
 
 
 def history_weeks(conn: sqlite3.Connection, run_id: int, item_id: str) -> int:
-    """Earlier completed runs in which this item passed the hard filters: its own history.
+    """Earlier weeks in which this item passed the hard filters in a completed run: its own history.
 
-    Counts distinct runs with a lower id than `run_id` and status 'done' whose PASSED_STAGE
-    checkpoint holds `item_id` ("candidate.id:country", so each country has its own history).
-    Runs are weekly, so this is the number of weeks. Unfinished, failed and later runs do not count.
+    Counts the distinct weeks (Monday to Sunday) of runs with a lower id than `run_id` and status
+    'done' whose PASSED_STAGE checkpoint holds `item_id` ("candidate.id:country", so each country has
+    its own history). Runs are daily, so a week counts once, and the current run's week not at all.
+    Unfinished, failed and later runs do not count.
     """
     (count,) = conn.execute(
-        "SELECT COUNT(DISTINCT runs.id) FROM runs JOIN stage_items ON stage_items.run_id = runs.id "
-        "WHERE runs.id < ? AND runs.status = 'done' AND stage_items.stage = ? AND stage_items.item_id = ?",
-        (run_id, PASSED_STAGE, item_id),
+        f"SELECT COUNT(DISTINCT {_WEEK.format('runs.started_at')}) FROM runs "
+        "JOIN stage_items ON stage_items.run_id = runs.id "
+        "WHERE runs.id < ? AND runs.status = 'done' AND stage_items.stage = ? AND stage_items.item_id = ? "
+        f"AND {_WEEK.format('runs.started_at')} != "
+        f"(SELECT {_WEEK.format('started_at')} FROM runs WHERE id = ?)",
+        (run_id, PASSED_STAGE, item_id, run_id),
     ).fetchone()
     return count
+
+
+# Week number of an ISO timestamp column: Julian day numbers start on a Monday, so weeks run
+# Monday to Sunday and never split at a new year.
+_WEEK = "CAST((julianday(date({0})) + 0.5) / 7 AS INTEGER)"
+
+
+def researched_since(conn: sqlite3.Connection, run_id: int, since: date) -> set[str]:
+    """Item ids ("candidate.id:country") researched by runs other than `run_id` started on or after `since`."""
+    rows = conn.execute(
+        "SELECT DISTINCT stage_items.item_id FROM stage_items JOIN runs ON runs.id = stage_items.run_id "
+        "WHERE stage_items.stage = 'research' AND runs.id != ? AND date(runs.started_at) >= ?",
+        (run_id, since.isoformat()),
+    ).fetchall()
+    return {item_id for (item_id,) in rows}
 
 
 # --- picks and snapshots ---

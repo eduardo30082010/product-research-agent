@@ -311,14 +311,14 @@ def test_us_proven_note_promises_no_more_than_own_history_does(tmp_path):
     _, md = read_both(render([], SUMMARY, [], tmp_path, TODAY, S))
     us_proven = section(md, "### Proven and rising", "### Emerging")
     assert "until a few months of own history exist" not in us_proven
-    assert "at least 4 earlier completed weekly runs" in us_proven
+    assert "at least 4 earlier weeks with a completed run" in us_proven
     assert "never puts a product in a list by itself" in us_proven
 
 
 @pytest.mark.parametrize(("weeks", "shown"), [
-    (6, "Seen in 6 earlier weekly runs"),
-    (1, "Seen in 1 earlier weekly run"),
-    (0, "Not seen in earlier weekly runs"),
+    (6, "Seen in 6 earlier weeks"),
+    (1, "Seen in 1 earlier week"),
+    (0, "Not seen in earlier weeks"),
     (None, "unknown"),
 ])
 def test_pick_shows_how_many_earlier_weekly_runs_saw_it(tmp_path, weeks, shown):

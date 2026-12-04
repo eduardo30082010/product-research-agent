@@ -50,8 +50,8 @@ YOUTUBE_STOPPED_NOTE = (
 )
 US_PROVEN_NOTE = (
     "There is no free US search trend history, so US Proven picks are rare. The agent's own "
-    "history helps a little: a product that passed the filters in at least 4 earlier completed "
-    "weekly runs counts as one more source, which raises its confidence, and gets one more demand "
+    "history helps a little: a product that passed the filters in at least 4 earlier weeks with "
+    "a completed run counts as one more source, which raises its confidence, and gets one more demand "
     "point, but own history never puts a product in a list by itself."
 )
 
@@ -153,7 +153,7 @@ class ProseReply(BaseModel):
     items: list[ProseItem]
 
 
-PROSE_PROMPT = """You write short notes for a weekly product research report for a dropshipping store
+PROSE_PROMPT = """You write short notes for a daily product research report for a dropshipping store
 selling to the United States and Brazil. For each product below, write:
 - "why": two or three plain sentences on why this product is worth a small ad test,
   based only on the research notes given.
@@ -265,12 +265,12 @@ def _quarters(signals: Signals) -> str:
 
 
 def _seen_before(weeks: int | None) -> str:
-    """Signals.history_weeks: earlier completed weekly runs in which the product passed the filters."""
+    """Signals.history_weeks: earlier weeks with a completed run in which the product passed the filters."""
     if not _is_number(weeks) or weeks < 0:
         return UNKNOWN
     if weeks == 0:
-        return "Not seen in earlier weekly runs"
-    return f"Seen in {_count(weeks)} earlier weekly {'run' if weeks == 1 else 'runs'}"
+        return "Not seen in earlier weeks"
+    return f"Seen in {_count(weeks)} earlier {'week' if weeks == 1 else 'weeks'}"
 
 
 def _stock(stock: dict[str, int]) -> str:

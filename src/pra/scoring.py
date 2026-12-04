@@ -5,8 +5,8 @@ Every sub-score is 0-10 and clamped. Formulas (shown in the report's score break
 - demand: durable_quarters = YouTube quarters with at least 3 videos;
   growth = Q0 / max(mean(Q1..Q3), 1).
   demand = 6 * durable_quarters / 4 + 4 * min(growth / 2, 1), plus 1 if Mercado Livre
-  sold >= 100, plus 1 if the product passed the filters in at least 4 earlier completed
-  weekly runs (own history). No YouTube lookup (quarters None) means durable_quarters = 0
+  sold >= 100, plus 1 if the product passed the filters in at least 4 earlier weeks
+  with a completed run (own history). No YouTube lookup (quarters None) means durable_quarters = 0
   and growth = 0. Own history never puts a product in a list by itself.
   A quarter's value is its relevant videos; sources/youtube.py scales a full result page
   to videos per 90 days, so a value can pass 50 and is used like any other.
@@ -33,7 +33,7 @@ PriceSource = Literal["competitor_median", "fallback"]
 W_DEMAND, W_ECONOMICS, W_COMPETITION, W_SUPPLIER, W_RISK = 30, 25, 15, 15, 15
 
 DURABLE_MIN_COUNT = 3  # videos in a quarter for it to count as steady demand
-HISTORY_MIN_WEEKS = 4  # earlier completed weekly runs a product passed the filters in, for the history point
+HISTORY_MIN_WEEKS = 4  # earlier weeks with a completed run a product passed the filters in, for the history point
 EMERGING_DAYS = 90
 EMERGING_MIN_GROWTH = 2.0
 EMERGING_MIN_Q0 = 6

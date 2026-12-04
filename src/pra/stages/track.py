@@ -14,7 +14,7 @@ different measurements.
 
 Within one call every lookup is made at most once: a store catalog per URL, a YouTube lookup
 per query and a CJ stock check per variant. The same product can be due more than once (picked
-for the US and Brazil, or in several weekly runs), and a repeat reuses the first answer or
+for the US and Brazil, or in several runs), and a repeat reuses the first answer or
 failure, so it spends no extra YouTube quota or cap.
 
 Mercado Livre sold counts and the first-seen date are not re-collected, so they stay None

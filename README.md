@@ -2,7 +2,7 @@
 
 ## What it does
 
-Once a week, on Sunday at 02:00, this program looks for products you could sell in your own online store in the United States and in Brazil. It collects ideas from CJ Dropshipping (the supplier), Mercado Livre, competitor Shopify stores and the web. It checks YouTube to see how long interest in a product has lasted. It removes products that break the rules: anything with a battery or a radio (Bluetooth, Wi-Fi), supplements, cosmetics, baby items, clothing and other sized items, fragile items, weapons, and look-alikes of known brands. Code, not Claude, works out the cost, the profit per order and the ad return you need to break even. Claude researches the best candidates and then argues against each one. The result is a weekly report with two lists per country and up to 5 products in each list. Every number in the report links to where it came from. When a number could not be found, the report says "unknown". The agent never guesses.
+Once a day, at 05:30, this program looks for products you could sell in your own online store in the United States and in Brazil. It collects ideas from CJ Dropshipping (the supplier), Mercado Livre, competitor Shopify stores and the web. It checks YouTube to see how long interest in a product has lasted. It removes products that break the rules: anything with a battery or a radio (Bluetooth, Wi-Fi), supplements, cosmetics, baby items, clothing and other sized items, fragile items, weapons, and look-alikes of known brands. Code, not Claude, works out the cost, the profit per order and the ad return you need to break even. Claude researches the best candidates and then argues against each one. A product researched in the last 7 days is not researched again, so each daily report spends its research on new products. The result is a daily report with two lists per country and up to 5 products in each list. Every number in the report links to where it came from. When a number could not be found, the report says "unknown". The agent never guesses.
 
 ## One-time setup
 
@@ -66,7 +66,7 @@ uv run pra check-keys
 
 `uv run pra spike` makes one small call to each Claude model (Haiku, Sonnet and Opus) and one web search. Each line should say `ok`. `uv run pra check-keys` lists each key as set or missing. It never shows a key's value.
 
-### Step 7: Turn on the weekly run
+### Step 7: Turn on the daily run
 
 First see what the script would do. This registers nothing:
 
@@ -74,7 +74,7 @@ First see what the script would do. This registers nothing:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -DryRun
 ```
 
-Then register the weekly run:
+Then register the daily run:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
@@ -85,24 +85,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
 What the script sets up in Windows Task Scheduler (Agendador de Tarefas):
 
 - A task named `ProductResearchAgent`, for your Windows user.
-- It starts every Sunday at 02:00. Then it starts again every 5 hours for 3 days, until Tuesday night. These later starts are retries.
+- It starts every day at 05:30, half an hour after YouTube's daily searches renew (05:00 in Brasília). Then it starts again every 5 hours, up to 01:30 the next night. These later starts are retries. A run day goes from 05:00 to 05:00, the same as YouTube's quota day, so the 01:30 start still belongs to the day before. The time assumes the PC is set to Brasília time.
 - It runs only while you are signed in to Windows. The PC must be on. A locked screen is fine.
 - If the PC was off or asleep at a start time, Windows starts the run as soon as it can after you turn the PC on and sign in.
-- A start does nothing when this week's run already finished, when it stopped with exit code 78 or 1 (see below), when the run already started 5 times this week, or when a run is going.
-- A run that paused at the plan usage limit, or stopped with an error (exit code 75), is tried again 5 hours later, up to 4 times. It goes on from where it stopped. This also works when the first start of the week came late, for example on Monday because the PC was off on Sunday.
+- A start does nothing when today's run already finished, when it stopped with exit code 78 or 1 (see below), when the run already started 5 times today, or when a run is going. Here "today" is the run day.
+- A run that paused at the plan usage limit, or stopped with an error (exit code 75), is tried again 5 hours later, up to 4 times. It goes on from where it stopped. A run still paused at the end of the day goes on at the next day's 05:30 start.
 - A run that stopped with a setup or sign-in problem (exit code 78), such as a missing key or an expired Claude sign-in, is not tried again by itself: retrying cannot fix it. Fix the cause, then run `scripts\run_now.ps1`. The run goes on from where it stopped. See [Troubleshooting](#troubleshooting).
 - A run that stopped with an error 3 times (exit code 1) is closed and is not tried again by itself: the same error would come back. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
 - A run is stopped after 6 hours. Two runs never go at the same time, even when you also start one by hand.
 - It also runs on battery power.
 - While a run is going, a black command window is open on your screen. Leave it open: closing it stops the run. A start that has nothing to do opens it for a second.
 - Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, one file per day, for example `data\logs\run-20261206.log`.
-- The task keeps short notes on each week in `data\logs`, named after the Sunday of that week: `data\logs\week-<yyyyMMdd>.done` when the run finished, `.failed` with the exit code (78 or 1) when it stopped with a problem that needs you, and `.starts` with the number of starts.
+- The task keeps short notes on each run day in `data\logs`, named after the date the day starts on: `data\logs\day-<yyyyMMdd>.done` when the run finished, `.failed` with the exit code (78 or 1) when it stopped with a problem that needs you, and `.starts` with the number of starts.
 
-To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log. If this week's run already finished or stopped with exit code 78 or 1, the start does nothing, and the log says "Skipped".
+To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log. If today's run already finished or stopped with exit code 78 or 1, the start does nothing, and the log says "Skipped".
 
 Run the script again after you move the project folder or reinstall uv. It replaces the old task.
 
-To turn the weekly run off:
+To turn the daily run off:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Unregister
@@ -116,15 +116,15 @@ Use this when you want a report now, or to start a run again after it stopped wi
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_now.ps1
 ```
 
-If the PC was off on Sunday, you do not need this script. The weekly task starts the run by itself soon after you turn the PC on and sign in. Wait about 15 minutes, then look in the log. Use this script only if the log shows that no run started.
+If the PC was off at 05:30, you do not need this script. The daily task starts the run by itself soon after you turn the PC on and sign in. Wait about 15 minutes, then look in the log. Use this script only if the log shows that no run started.
 
-It runs the same command as the weekly task and writes to the same log. Leave the window open until it says the run ended. A run can take a long time. At the end it shows the result and waits for Enter.
+It runs the same command as the daily task and writes to the same log. Leave the window open until it says the run ended. A run can take a long time. At the end it shows the result and waits for Enter.
 
-Two runs never go at the same time. If a run is going, from the weekly task or from this script in another window, the script says so and starts nothing. In the same way, a start of the weekly task does nothing while your run is going.
+Two runs never go at the same time. If a run is going, from the daily task or from this script in another window, the script says so and starts nothing. In the same way, a start of the daily task does nothing while your run is going.
 
-It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that week's `data\logs\week-<yyyyMMdd>.done` file first.
+It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that day's `data\logs\day-<yyyyMMdd>.done` file first.
 
-Before it starts, it clears this week's notes. So if your run pauses at the plan usage limit, the weekly task tries again 5 hours later, until Tuesday night. You can also start this script again after the limit resets.
+Before it starts, it clears the day's notes. So if your run pauses at the plan usage limit, the daily task tries again 5 hours later, up to 4 times. You can also start this script again after the limit resets.
 
 ## API keys
 
@@ -163,7 +163,7 @@ Without it no product can qualify for a list, because YouTube history is the dur
 5. Edit the new key. Under **API restrictions**, choose **Restrict key**, select **YouTube Data API v3**, and click **Save**.
 6. Copy the key into `YOUTUBE_API_KEY`.
 
-Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). So a run on Saturday after 05:00 uses up the searches of the Sunday 02:00 run.
+Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). The daily run starts at 05:30, so a run you start by hand after 05:00 uses up the searches of the next daily run.
 
 ### 3. Mercado Livre (optional)
 
@@ -195,7 +195,7 @@ The report has one part for the United States (prices in USD) and one for Brazil
 
 A list holds up to 5 products. The rules are never loosened to fill a list. When fewer products qualify, the list says "Only N products met the evidence bar this week" and names the missing evidence. When Claude researched products for a list but all of them were dropped at repricing or rejected by the critic, the list says so instead, and the run summary gives the reasons.
 
-Expect few US Proven picks. There is no free US search trend history. The agent's own history helps a little: a product that passed the filters in at least 4 earlier completed weekly runs counts as one more source, which raises its confidence, and gets one more demand point. But own history never puts a product in a list by itself. Each product shows "Seen in N earlier weekly runs".
+Expect few US Proven picks. There is no free US search trend history. The agent's own history helps a little: a product that passed the filters in at least 4 earlier weeks with a completed run counts as one more source, which raises its confidence, and gets one more demand point. But own history never puts a product in a list by itself. Each product shows "Seen in N earlier weeks".
 
 For each product you see:
 
@@ -296,12 +296,12 @@ The agent's exit codes:
 - 78: a setup or sign-in problem. Retrying cannot fix it, so the task stops trying until you fix it.
 - 1: the run stopped with an error 3 times, so it is closed. The task stops trying until you fix the cause.
 
-A start that does nothing ends with 0 when this week's run finished, with 78 or 1 when this week's run stopped with that code, and with 75 when the run was already started 5 times this week or another run is going.
+A start that does nothing ends with 0 when today's run finished, with 78 or 1 when today's run stopped with that code, and with 75 when the run was already started 5 times today or another run is going.
 
-- **Exit code 75 (plan usage limit or an error).** The run saved its progress and stopped. The log says why. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. The retries go on until Tuesday night, so this also works when the first start of the week came late. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times this week", run `scripts\run_now.ps1` after the limit resets.
-- **Exit code 78 (setup or sign-in problem).** The end of the log says what is wrong, for example a key missing from `.env`, `ANTHROPIC_API_KEY` or another Claude variable set, a `config/settings.toml` that cannot be read, or Claude Code not signed in. Later starts that week only write "Skipped: this week has a run that stopped with exit code 78" in the log. Fix the cause, then run `scripts\run_now.ps1`. A run that had started goes on from where it stopped, for up to 3 days after it first started.
-- **Exit code 1 (failed).** The run stopped with an error 3 times, so it is closed: the same error came back each time, for example a bug or data the agent cannot read. Read the end of the log. Later starts that week only write "Skipped: this week has a run that stopped with exit code 1" in the log. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
-- **Each start is in the log.** A run writes a line when it starts, with the number of the start this week, and a line with its exit code when it ends. After exit code 78 or 1 it adds a line that says what to do. A start that had nothing to do writes a line that begins with "Skipped" and says why. The one exception: a start while another run is writing that same log leaves no line.
+- **Exit code 75 (plan usage limit or an error).** The run saved its progress and stopped. The log says why. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. A run still paused at the end of the day goes on at the next day's 05:30 start. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times today", run `scripts\run_now.ps1` after the limit resets.
+- **Exit code 78 (setup or sign-in problem).** The end of the log says what is wrong, for example a key missing from `.env`, `ANTHROPIC_API_KEY` or another Claude variable set, a `config/settings.toml` that cannot be read, or Claude Code not signed in. Later starts that day only write "Skipped: today has a run that stopped with exit code 78" in the log. Fix the cause, then run `scripts\run_now.ps1`. A run that had started goes on from where it stopped, for up to 3 days after it first started.
+- **Exit code 1 (failed).** The run stopped with an error 3 times, so it is closed: the same error came back each time, for example a bug or data the agent cannot read. Read the end of the log. Later starts that day only write "Skipped: today has a run that stopped with exit code 1" in the log. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
+- **Each start is in the log.** A run writes a line when it starts, with the number of the start today, and a line with its exit code when it ends. After exit code 78 or 1 it adds a line that says what to do. A start that had nothing to do writes a line that begins with "Skipped" and says why. The one exception: a start while another run is writing that same log leaves no line.
 - **"Not logged in · Please run /login" (exit code 78).** Claude Code is not signed in, or its sign-in expired. The log line says how to sign in again: do setup step 3 again, then run `scripts\run_now.ps1`. This also happens when the run starts from a terminal inside the Claude desktop app. Use a normal PowerShell window.
 - **"ANTHROPIC_BASE_URL is set" (exit code 78).** The run was started from a terminal inside the Claude desktop app. Start it from a normal PowerShell window or Task Scheduler instead.
 - **"ANTHROPIC_API_KEY is set" (exit code 78).** Remove the variable, then open a new PowerShell window. The same goes for `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`, which also move Claude calls off your Pro plan:
@@ -314,7 +314,7 @@ A start that does nothing ends with 0 when this week's run finished, with 78 or 
 - **A key is missing (exit code 78).** Run `uv run pra check-keys`. Add the missing key to `.env`. Without `CJ_API_KEY` there are no supplier products. Without `YOUTUBE_API_KEY` no product can qualify for a list, so the run does not start.
 - **YouTube says the daily quota or search limit is used up (HTTP 403 or 429).** It renews at midnight US Pacific time (05:00 in Brasília, 04:00 during US summer time). One run uses up to 96 of the 100 searches, so do not start two new runs in one Google day. The lists of such a run say that YouTube stopped: start a new run after the limit renews. A run that goes on from where it stopped does not look up again what it already looked up.
 - **Mercado Livre stops working after about 6 months.** The Mercado Livre sign-in has expired. It also expires after 4 months without use, or when you change your Mercado Livre password or the app's Secret Key. Run `uv run pra ml-auth` again.
-- **The PC was off on Sunday.** The run should start by itself soon after you turn the PC on and sign in, and it gets the same retries. Wait about 15 minutes, then look in the log. If no run started, run `scripts\run_now.ps1`.
+- **The PC was off at 05:30.** The run should start by itself soon after you turn the PC on and sign in, and it gets the same retries. Wait about 15 minutes, then look in the log. If no run started, run `scripts\run_now.ps1`.
 - **"uv was not found".** Install uv (setup step 1), open a new PowerShell window, and run `scripts\register_task.ps1` again.
 - **You moved the project folder or reinstalled uv.** Run `scripts\register_task.ps1` again.
 
@@ -324,8 +324,8 @@ Runs use your Claude Pro plan's usage: the same 5-hour limit and weekly limit as
 
 ## Where things are
 
-- `reports/`: the weekly reports.
+- `reports/`: the daily reports.
 - `data/`: the agent's database, logs and saved sign-ins. Do not share this folder.
 - `config/`: your settings and competitor stores.
 - `.env`: your keys.
-- `scripts/`: `register_task.ps1` (weekly run) and `run_now.ps1` (run now).
+- `scripts/`: `register_task.ps1` (daily run) and `run_now.ps1` (run now).

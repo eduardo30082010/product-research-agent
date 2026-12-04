@@ -1,6 +1,6 @@
-"""Own history (spec section 6): earlier completed weekly runs in which a product passed the filters.
+"""Own history (spec section 6): earlier weeks with a completed run in which a product passed the filters.
 
-The history counts runs, so each test builds weekly runs in a real database and saves their
+The history counts weeks, so each test builds runs in a real database and saves their
 checkpoints the way pipeline._stages does: every screened item under "filter", and the items that
 passed the filters, through pipeline._signals, under "signals".
 """
@@ -135,3 +135,23 @@ async def test_signals_sets_history_and_adds_the_history_source(tmp_path):
     assert (pbr.signals.history_weeks, pbr.signals.providers) == (0, {"cj"})  # passed only in the US
     # The demand point reaches the pre-score: weight 30 of 70, scaled to 0-100.
     assert p.prescore == pytest.approx(d.prescore + 30 / 70 * 10)
+
+
+async def test_history_counts_weeks_not_daily_runs(tmp_path):
+    # Runs are daily: several runs in one week count as one week, and the current week not at all.
+    conn = db.connect(tmp_path / "pra.db")
+    posture = screened("Posture Corrector")
+
+    async def run_on(days: int, status: str | None) -> int:
+        run = db.start_or_resume_run(conn, START + timedelta(days=days))
+        scored = await pipeline._signals(make_ctx(conn, run.id), [posture], pipeline._Lookups())
+        db.save_items(conn, run.id, "signals", scored)
+        if status is not None:
+            db.finish_run(conn, run.id, status)
+        return run.id
+
+    for days in (1, 2, 3):  # Monday to Wednesday of one week
+        await run_on(days, "done")
+    await run_on(8, "done")  # Monday of the next week: the current run's week
+    current = await run_on(9, None)
+    assert db.history_weeks(conn, current, db.item_id_of(posture)) == 1

@@ -1585,3 +1585,29 @@ def test_shortlist_keeps_its_ranking_and_cap_with_provisional_items():
     assert [it.candidate.name for it in pipeline._shortlist(ctx, scored)] == ["provisional", "priced", "emerging"]
     ctx.settings = Settings(caps=Caps(deep_dives=2))
     assert [it.candidate.name for it in pipeline._shortlist(ctx, scored)] == ["provisional", "priced"]
+
+
+def test_shortlist_skips_items_researched_in_the_last_days():
+    from test_reprice import PROVEN, researched
+
+    def entry(name, prescore):
+        it = researched(signals=PROVEN).item
+        return it.model_copy(update={"prescore": prescore,
+                                     "candidate": it.candidate.model_copy(update={"id": name, "name": name})})
+
+    scored = [entry("old", 90.0), entry("new", 80.0)]
+    ctx = SimpleNamespace(today=TODAY, settings=Settings(caps=Caps(deep_dives=1)))
+    skip = {db.item_id_of(scored[0])}
+    assert [it.candidate.name for it in pipeline._shortlist(ctx, scored, skip)] == ["new"]
+
+
+async def test_researched_since_lists_other_runs_from_the_last_days(tmp_path):
+    conn = db.connect(tmp_path / "pra.db")
+    ids = {}
+    for name, days_ago in (("eight", 8), ("six", 6), ("now", 0)):
+        run = db.start_or_resume_run(conn, NOW - timedelta(days=days_ago))
+        db.save_items(conn, run.id, "research", [Caps()], ids=[f"{name}:US"])
+        db.finish_run(conn, run.id, "done")
+        ids[name] = run.id
+    since = NOW.date() - timedelta(days=pipeline.RESEARCH_REPEAT_DAYS)
+    assert db.researched_since(conn, ids["now"], since) == {"six:US"}  # not its own run, not 8 days ago
