@@ -7,7 +7,9 @@ Failures: the plan's usage limit raises UsageLimitError (the run pauses and resu
 sign-in or billing problem raises a ConfigError (PlanAuthError for the sign-in), which retrying
 cannot fix. Any other failed call (too many turns, an API error after the CLI's own retries, a
 crashed CLI) gives no answer: ask_json returns None, as for an invalid reply, and notes one
-redacted line in ClaudeLLM.errors for the run summary. ClaudeLLM.usage adds up calls and tokens
+redacted line in ClaudeLLM.errors for the run summary. MAX_NOT_RAN calls in a row where Claude
+Code never started raise ClaudeNotRunningError, so the run stops and resumes later instead of
+finishing with no answers. ClaudeLLM.usage adds up calls and tokens
 per model. ClaudeLLM.last_tool_results holds what the web tools returned during the last ask_json
 call, so code can check what the model says it read (pricecheck.py). It is never saved or logged.
 """
@@ -36,6 +38,7 @@ SIGN_IN_PATTERN = re.compile(r"not logged in|please run /login|invalid api key|a
 SIGN_IN_ERRORS = frozenset({"authentication_failed", "billing_error"})  # AssistantMessage.error values
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 MAX_DETAIL = 300  # characters of an error kept in one summary line
+MAX_NOT_RAN = 3  # calls in a row where Claude Code never started before the run stops
 
 SYSTEM_PROMPT = (
     "You are a careful product research assistant for a dropshipping store. "
@@ -55,6 +58,14 @@ _SECRET_NAME = re.compile(r"(KEY|SECRET|TOKEN|PASSWORD)$", re.IGNORECASE)
 
 class UsageLimitError(Exception):
     """The Claude plan's usage limit was reached. The run should pause and resume later."""
+
+
+class ClaudeNotRunningError(Exception):
+    """MAX_NOT_RAN calls in a row ended before Claude Code said anything: it is not starting.
+
+    Not caught by the stages, so the pipeline treats it as a crash: the run stops (exit code 75)
+    and the next start resumes it, instead of finishing with every model answer missing.
+    """
 
 
 class PlanAuthError(ConfigError):
@@ -247,6 +258,7 @@ class SDKRaw:
         self.last_usage = None
         self.last_searches = 0
         self.last_tool_results = []
+        self.last_ran = False  # True once Claude Code sends any message
         asked: dict[str, dict[str, Any]] = {}  # this call's web tool inputs by tool use id
         options = ClaudeAgentOptions(
             model=model,
@@ -263,6 +275,7 @@ class SDKRaw:
             # when the program ends.
             async with contextlib.aclosing(query(prompt=prompt, options=options)) as messages:
                 async for msg in messages:
+                    self.last_ran = True
                     if isinstance(msg, RateLimitEvent) and msg.rate_limit_info.status == "rejected":
                         raise UsageLimitError(f"plan limit: {msg.rate_limit_info.rate_limit_type}")
                     if isinstance(msg, AssistantMessage):
@@ -318,6 +331,7 @@ class ClaudeLLM:
         self.errors: list[str] = []
         self.usage: dict[str, dict[str, int]] = {}
         self.last_tool_results: list[ToolResult] = []
+        self.not_ran = 0  # calls in a row where Claude Code never started
 
     async def ask_json(
         self,
@@ -365,10 +379,19 @@ class ClaudeLLM:
         The usage limit and configuration problems (a sign-in or billing refusal) propagate.
         """
         try:
-            return await self.raw(prompt, model=model, tools=tools, max_turns=max_turns)
-        except (UsageLimitError, ConfigError):
+            out = await self.raw(prompt, model=model, tools=tools, max_turns=max_turns)
+            self.not_ran = 0
+            return out
+        except (UsageLimitError, ConfigError, ClaudeNotRunningError):
             raise
         except Exception as e:  # too many turns, an API error, a crashed CLI, anything else
+            # A raw call that does not say (test fakes) counts as one that ran.
+            self.not_ran = 0 if getattr(self.raw, "last_ran", True) else self.not_ran + 1
+            if self.not_ran >= MAX_NOT_RAN:
+                raise ClaudeNotRunningError(
+                    f"{self.not_ran} Claude calls in a row failed before Claude Code started: "
+                    f"{_one_line(f'{type(e).__name__}: {e}')}"
+                ) from None
             self.errors.append(f"{model} call failed, so it gave no answer: {_one_line(f'{type(e).__name__}: {e}')}")
             return None, _count_of(getattr(self.raw, "last_searches", 0))
         finally:

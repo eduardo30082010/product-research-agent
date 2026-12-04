@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from pra import db
-from pra.llm import UsageLimitError
+from pra.llm import ClaudeNotRunningError, UsageLimitError
 from pra.models import Evidence, Research, ShortlistItem
 from pra.pricecheck import MAX_PRICES, PriceRow, check_prices
 from pra.stages.report import money
@@ -225,7 +225,7 @@ async def _ask(ctx, it: ShortlistItem, prompt: str, schema: type[BaseModel], mod
     """The reply, or None for a call that failed. Charges its searches and notes the failure."""
     try:
         reply, used = await ctx.llm.ask_json(prompt, schema, model=model, tools=list(TOOLS), max_turns=MAX_TURNS)
-    except UsageLimitError:
+    except (UsageLimitError, ClaudeNotRunningError):
         raise
     except Exception as e:  # max turns, API error, timeout: this item only
         # The call's real search spend is unknown; charge it its full share.

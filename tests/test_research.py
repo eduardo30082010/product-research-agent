@@ -10,7 +10,7 @@ import pytest
 from fakes import FakeLLM, FakeRaw, Reply, UsageLimitSignal
 from pra import db
 from pra.config import Caps, Settings
-from pra.llm import ClaudeLLM, ToolResult, UsageLimitError
+from pra.llm import ClaudeLLM, ClaudeNotRunningError, ToolResult, UsageLimitError
 from pra.models import (
     Candidate,
     CompetitorPrice,
@@ -146,6 +146,12 @@ async def test_research_stops_at_search_budget(tmp_path):
     assert [r.item.candidate.id for r in out] == ["a" * 12]
     assert len(ctx.errors) == 1
     assert "1" in ctx.errors[0] and "search" in ctx.errors[0].lower()
+
+
+async def test_claude_not_running_stops_the_stage(tmp_path):
+    ctx = make_ctx(tmp_path, [ClaudeNotRunningError("3 calls in a row")])
+    with pytest.raises(ClaudeNotRunningError):
+        await research(ctx, [item("a" * 12, "Item A")])
 
 
 async def test_usage_limit_propagates_after_saving(tmp_path):

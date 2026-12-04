@@ -226,6 +226,38 @@ async def test_sdk_usage_limit_in_an_exception_still_pauses(monkeypatch):
         await call_sdk(monkeypatch, error=crash)
 
 
+def sdk_llm(monkeypatch, *calls):
+    """A ClaudeLLM over the real SDKRaw; each call replays the next (messages, error) pair."""
+    queue = [fake_query(*messages, error=error)[0] for messages, error in calls]
+
+    def query(*, prompt, options):
+        return queue.pop(0)(prompt=prompt, options=options)
+
+    monkeypatch.setattr(claude_agent_sdk, "query", query)
+    return ClaudeLLM()
+
+
+NOT_STARTED = ((), ProcessError("Command failed", exit_code=3221225794))  # Windows 0xC0000142
+RAN_THEN_FAILED = ((assistant(TextBlock("thinking")),), max_turns_error())
+
+
+async def test_three_calls_in_a_row_where_claude_never_ran_stop_the_run(monkeypatch):
+    llm = sdk_llm(monkeypatch, NOT_STARTED, NOT_STARTED, NOT_STARTED)
+    for _ in range(2):
+        assert (await llm.ask_json("p", M, model="claude-haiku-5-5"))[0] is None
+    with pytest.raises(llm_mod.ClaudeNotRunningError, match="3221225794"):
+        await llm.ask_json("p", M, model="claude-haiku-5-5")
+
+
+async def test_a_call_that_ran_resets_the_count(monkeypatch):
+    ok = ((result(),), None)
+    llm = sdk_llm(monkeypatch, NOT_STARTED, NOT_STARTED, ok, NOT_STARTED, NOT_STARTED,
+                  RAN_THEN_FAILED, RAN_THEN_FAILED, RAN_THEN_FAILED)
+    for _ in range(8):
+        await llm.ask_json("p", M, model="claude-haiku-5-5")
+    assert len(llm.errors) == 7  # every failure is noted, none stopped the run
+
+
 async def test_sdk_success_mentioning_authentication_is_not_an_error(monkeypatch):
     raw, (text, searches) = await call_sdk(monkeypatch, result('{"x": 1, "note": "authentication app"}'))
     assert text == '{"x": 1, "note": "authentication app"}' and searches == 0
