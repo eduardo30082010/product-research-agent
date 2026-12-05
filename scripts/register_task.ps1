@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-Registers the daily Windows Task Scheduler task that runs the Product Research Agent.
+Registers the Windows Task Scheduler task that runs the Product Research Agent.
 
 .DESCRIPTION
 Registers the task "ProductResearchAgent" for the current Windows user:
 
-- Every day at 05:30 local time (Brasilia), then again every 5 hours, up to 01:30 the next night.
-  YouTube's daily searches renew at 05:00 Brasilia (04:00 in US summer time), so each start
-  of the day has the full YouTube quota.
+- Every Monday, Wednesday and Friday at 05:30 local time (Brasilia), then again every 5 hours,
+  up to 01:30 the next night. Three runs a week, not seven: most of a run's Claude usage goes to
+  collecting and matching products, which change over weeks, not days. YouTube's daily searches
+  renew at 05:00 Brasilia (04:00 in US summer time), so each start has the full YouTube quota.
 - Logon type Interactive: it runs only while this user is signed in to Windows (a locked
   screen is fine). The agent's Claude sign-in lives in the user's profile, and
   docs/spike-notes.md shows that scheduled runs work this way.
@@ -40,7 +41,8 @@ Registers the task "ProductResearchAgent" for the current Windows user:
                            first start and 4 retries, spec section 12) later starts do
                            nothing (exit 75).
   So a run that stopped with 75 is tried again 5 hours later, up to 4 times. A run still
-  paused at the end of the day goes on at the next day's 05:30 start, from where it stopped.
+  paused at the end of the day goes on at the next scheduled 05:30 start, from where it stopped
+  (Friday to Monday is 3 days, the longest a paused run can wait and still be resumed).
   scripts\run_now.ps1 clears the notes of the day before it starts a run by hand, so after
   the owner fixes a setup problem it goes on with the run. The restart settings (4 times,
   5 hours apart) stay on for a start that fails outright.
@@ -119,7 +121,7 @@ if ($Unregister) {
         exit 0
     }
     Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false
-    Write-Host "Removed task $TaskName. The daily run is off."
+    Write-Host "Removed task $TaskName. The scheduled runs are off."
     exit 0
 }
 
@@ -230,15 +232,18 @@ $CommandLine = '"' + $CmdExe + '" ' + $Arguments
 
 # --- the task --------------------------------------------------------------------------------
 
-# The first start is the next 05:30 that is still ahead, so registering never counts as a
-# missed run that would start at once.
+# The first start is the next Monday, Wednesday or Friday 05:30 that is still ahead, so
+# registering never counts as a missed run that would start at once.
+$RunDays = [DayOfWeek]::Monday, [DayOfWeek]::Wednesday, [DayOfWeek]::Friday
 $timeOfDay = [datetime]::ParseExact($RunTime, 'HH:mm', $Invariant).TimeOfDay
 $now = Get-Date
 $firstRun = $now.Date.Add($timeOfDay)
-if ($firstRun -le $now) { $firstRun = $firstRun.AddDays(1) }
-$trigger = New-ScheduledTaskTrigger -Daily -DaysInterval 1 -At $firstRun
+while ($RunDays -notcontains $firstRun.DayOfWeek -or $firstRun -le $now) {
+    $firstRun = $firstRun.AddDays(1)
+}
+$trigger = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek Monday, Wednesday, Friday -At $firstRun
 # Retries: the 05:30 start repeats every 5 hours for 21 hours: 10:30, 15:30, 20:30 and 01:30,
-# all inside the same run day. The command counts the starts and stops after 5 a day. A daily
+# all inside the same run day. The command counts the starts and stops after 5 a day. A weekly
 # trigger takes its repetition from a -Once trigger in Windows PowerShell 5.1. A repeat must
 # never stop a run that is still going.
 $repeat = New-ScheduledTaskTrigger -Once -At $firstRun -RepetitionInterval (New-TimeSpan -Hours 5) -RepetitionDuration (New-TimeSpan -Hours 21)
@@ -258,7 +263,7 @@ $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 4 -RestartInterval (New-TimeSpan -Hours 5) -ExecutionTimeLimit (New-TimeSpan -Hours 6) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
 $action = New-ScheduledTaskAction -Execute $CmdExe -Argument $Arguments -WorkingDirectory $ProjectDir
-$description = "Product Research Agent: daily 'uv run pra run'. Log: $LogDir\run-<yyyyMMdd>.log. Made by scripts\register_task.ps1."
+$description = "Product Research Agent: 'uv run pra run' on Monday, Wednesday and Friday. Log: $LogDir\run-<yyyyMMdd>.log. Made by scripts\register_task.ps1."
 $task = New-ScheduledTask -Action $action -Principal $principal -Trigger $trigger -Settings $settings -Description $description
 
 # --- report ----------------------------------------------------------------------------------
@@ -266,10 +271,12 @@ $task = New-ScheduledTask -Action $action -Principal $principal -Trigger $trigge
 $existing = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
 $replaces = ''
 if ($existing) { $replaces = ' (replaces the task that is there now)' }
+$dayNames = 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
+$days = @(for ($i = 0; $i -lt 7; $i++) { if ($trigger.DaysOfWeek -band (1 -shl $i)) { $dayNames[$i] } }) -join ','
 $summary = @(
     "Task name:    $TaskName$replaces",
     "Runs as:      $userId, only while this user is signed in to Windows",
-    "Schedule:     every day at 05:30 local time; first run $($firstRun.ToString('yyyy-MM-dd HH:mm', $Invariant))",
+    "Schedule:     every Monday, Wednesday and Friday at $RunTime local time; first run $($firstRun.ToString('yyyy-MM-dd HH:mm', $Invariant))",
     "Start in:     $ProjectDir",
     "Log file:     $LogDir\run-<yyyyMMdd>.log, one per day",
     'Retries:      starts again every 5 hours, up to 01:30. Exit 75 (plan usage limit, or an',
@@ -278,10 +285,11 @@ $summary = @(
     '              sign-in problem) or 1 (closed after 3 errors), after 5 starts in a day, or while',
     '              another run is going. A run day goes from 05:00 to 05:00, like the YouTube quota.',
     "Day notes:    $LogDir\day-<yyyyMMdd of the run day>.done, .failed and .starts",
-    'Missed run:   starts as soon as possible after a missed 05:30 start, with the same retries',
+    'Missed run:   starts as soon as possible after a missed 05:30 start, with the same retries.',
+    '              A run still paused at the end of its day goes on at the next scheduled start.',
     "Time limit:   6 hours; two runs never go at the same time ($LogDir\run.lock)",
     "Command line: $CommandLine",
-    ('Settings:     LogonType={0} DaysInterval={1} StartBoundary={2} RepetitionInterval={3} RepetitionDuration={4} StopAtDurationEnd={5} RestartCount={6} RestartInterval={7} ExecutionTimeLimit={8} StartWhenAvailable={9} MultipleInstances={10}' -f $principal.LogonType, $trigger.DaysInterval, $trigger.StartBoundary, $trigger.Repetition.Interval, $trigger.Repetition.Duration, $trigger.Repetition.StopAtDurationEnd, $settings.RestartCount, $settings.RestartInterval, $settings.ExecutionTimeLimit, $settings.StartWhenAvailable, $settings.MultipleInstances)
+    ('Settings:     LogonType={0} DaysOfWeek={1} WeeksInterval={2} StartBoundary={3} RepetitionInterval={4} RepetitionDuration={5} StopAtDurationEnd={6} RestartCount={7} RestartInterval={8} ExecutionTimeLimit={9} StartWhenAvailable={10} MultipleInstances={11}' -f $principal.LogonType, $days, $trigger.WeeksInterval, $trigger.StartBoundary, $trigger.Repetition.Interval, $trigger.Repetition.Duration, $trigger.Repetition.StopAtDurationEnd, $settings.RestartCount, $settings.RestartInterval, $settings.ExecutionTimeLimit, $settings.StartWhenAvailable, $settings.MultipleInstances)
 )
 
 if ($DryRun) {

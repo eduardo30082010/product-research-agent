@@ -21,7 +21,7 @@ for _name in ("httpx", "httpcore"):
 MIN_INTERVAL = 1.0  # seconds between two requests to the same host
 BACKOFF = (2, 4, 8)  # seconds to wait before retry 1, 2 and 3
 MAX_RETRY_AFTER = 60.0  # cap on a server's Retry-After wish
-USER_AGENT = "pra/0.1 (daily product research, light use)"
+USER_AGENT = "pra/0.1 (product research, light use)"
 
 # Module-level so tests can patch them: `monkeypatch.setattr(pra.http, "sleep", fake)`.
 sleep = asyncio.sleep

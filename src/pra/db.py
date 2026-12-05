@@ -259,7 +259,7 @@ def history_weeks(conn: sqlite3.Connection, run_id: int, item_id: str) -> int:
 
     Counts the distinct weeks (Monday to Sunday) of runs with a lower id than `run_id` and status
     'done' whose PASSED_STAGE checkpoint holds `item_id` ("candidate.id:country", so each country has
-    its own history). Runs are daily, so a week counts once, and the current run's week not at all.
+    its own history). A week with several runs counts once, and the current run's week not at all.
     Unfinished, failed and later runs do not count.
     """
     (count,) = conn.execute(

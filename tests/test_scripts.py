@@ -234,7 +234,7 @@ def test_register_script_holds_the_schedule_rules():
     text = REGISTER.read_text(encoding="ascii")
     required = {
         "task name": r"'ProductResearchAgent'",
-        "daily": r"-Daily\s+-DaysInterval\s+1\b",
+        "Mon/Wed/Fri": r"-Weekly\s+-WeeksInterval\s+1\s+-DaysOfWeek\s+Monday,\s*Wednesday,\s*Friday\b",
         "05:30": r"'05:30'",
         "RestartCount 4": r"-RestartCount\s+4\b",
         "Hours 5": r"-RestartInterval\s+\(New-TimeSpan\s+-Hours\s+5\)",
@@ -281,12 +281,17 @@ def test_register_dry_run_prints_the_command_line(register_dry_run):
     assert line.endswith('exit !PRA_RC!"'), line
     assert re.search(r"^Start in:\s+" + re.escape(str(ROOT)) + r"\s*$", out, re.MULTILINE), out
     for value in (
-        "LogonType=Interactive", "DaysInterval=1", "T05:30:00",
+        "LogonType=Interactive", "DaysOfWeek=Monday,Wednesday,Friday", "WeeksInterval=1", "T05:30:00",
         "RepetitionInterval=PT5H", "RepetitionDuration=PT21H", "StopAtDurationEnd=False",
         "RestartCount=4", "RestartInterval=PT5H", "ExecutionTimeLimit=PT6H",
         "StartWhenAvailable=True", "MultipleInstances=IgnoreNew",
     ):
         assert value in out, value
+    # Registering on a Tuesday, or on a Monday after 05:30, must not show a start that never comes.
+    first = re.search(r"^Schedule:.*first run (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*$", out, re.MULTILINE)
+    assert first, out
+    first_run = datetime.strptime(first.group(1), "%Y-%m-%d %H:%M")
+    assert first_run.weekday() in (0, 2, 4) and first_run > datetime.now(), first_run
 
 
 @needs_powershell

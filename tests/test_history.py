@@ -138,7 +138,7 @@ async def test_signals_sets_history_and_adds_the_history_source(tmp_path):
 
 
 async def test_history_counts_weeks_not_daily_runs(tmp_path):
-    # Runs are daily: several runs in one week count as one week, and the current week not at all.
+    # Several runs in one week count as one week, and the current week not at all.
     conn = db.connect(tmp_path / "pra.db")
     posture = screened("Posture Corrector")
 

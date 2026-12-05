@@ -5,11 +5,11 @@ Runs the Product Research Agent now, by hand.
 .DESCRIPTION
 Use it when you want a report now, to go on with a run after you fixed a setup or sign-in
 problem (exit code 78), to start a new run after one was closed (exit code 1), or to start a
-run that is still paused after the daily task's retries. After a missed start it is not
-needed: the daily task that scripts\register_task.ps1 registers starts the run by itself
+run that is still paused after the scheduled task's retries. After a missed start it is not
+needed: the scheduled task that scripts\register_task.ps1 registers starts the run by itself
 soon after you sign in.
 
-It runs the same command as the daily task ("uv run pra run" in the project folder) and
+It runs the same command as the scheduled task ("uv run pra run" in the project folder) and
 appends to the same log, data\logs\run-<yyyyMMdd>.log. The window stays open until the run
 ends, which can take a long time.
 
@@ -20,10 +20,10 @@ the log, fix it, then run this script again to go on with the run); 1 the run st
 an error 3 times, so it is closed (read the log; the next start begins a new run).
 
 Before it starts the run, it removes the run day's notes (data\logs\day-<yyyyMMdd>.failed
-and .starts). A run day goes from 05:00 to 05:00, YouTube's quota day in Brasilia. The daily
+and .starts). A run day goes from 05:00 to 05:00, YouTube's quota day in Brasilia. The scheduled
 task then treats the run as new: if it pauses, the task tries again 5 hours later, up to 4 times.
 
-It refuses to run while ANTHROPIC_API_KEY is set, while another run is going (the daily
+It refuses to run while ANTHROPIC_API_KEY is set, while another run is going (the scheduled
 task, or this script in another window), and on a day when a run already finished (a second
 run on one day would use the YouTube quota twice).
 
@@ -180,11 +180,11 @@ if ($DryRun) {
 
 $scheduled = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
 if ($scheduled -and "$($scheduled.State)" -eq 'Running') {
-    Stop-Script "The daily task $TaskName is running right now. Wait until it ends, then try again."
+    Stop-Script "The scheduled task $TaskName is running right now. Wait until it ends, then try again."
 }
 # The command checks the lock again when it starts; this check only gives a clearer message.
 if (Test-RunGoing (Join-Path $LogDir 'run.lock')) {
-    Stop-Script 'A run is going right now, started by the daily task or by this script in another window. Nothing was started. Wait until it ends, then try again.'
+    Stop-Script 'A run is going right now, started by the scheduled task or by this script in another window. Nothing was started. Wait until it ends, then try again.'
 }
 
 # --- the run day's notes (the names the command uses) -----------------------------------------
@@ -209,7 +209,7 @@ if (Test-Path -LiteralPath $dayFailed) {
     Write-Host "Today's run stopped earlier with a problem that needed you. This starts it again: after a setup or sign-in problem (exit code 78) the run goes on from where it stopped; after a closed run (exit code 1) a new run begins."
 }
 # A start by hand begins the day's notes again: no failed run, and a new count of 5 starts,
-# so the daily task can retry this run if it pauses.
+# so the scheduled task can retry this run if it pauses.
 foreach ($note in @($dayFailed, $dayStarts)) {
     if (Test-Path -LiteralPath $note) { Remove-Item -LiteralPath $note -Force }
 }
@@ -239,21 +239,21 @@ if ($code -eq 0) {
     if ($report) { Write-Host "Report: $($report.FullName)" }
 } elseif ($code -eq 75) {
     Write-Host 'Paused (exit code 75): the run stopped before the end, at the Claude plan usage limit or after an error, and its progress is saved. The log says which.' -ForegroundColor Yellow
-    Write-Host 'The daily task tries again 5 hours later, up to 4 times, or run this script again (after the limit resets, if that was the cause).'
+    Write-Host 'The scheduled task tries again 5 hours later, up to 4 times, or run this script again (after the limit resets, if that was the cause).'
     Write-Host 'The run goes on from where it stopped, for up to 3 days after it first started.'
 } elseif ($code -eq 78) {
     Write-Host 'Stopped (exit code 78): a setup or sign-in problem, such as a missing key or an expired Claude sign-in. Retrying cannot fix it. The end of the log:' -ForegroundColor Red
     if (Test-Path -LiteralPath $todayLog) {
         foreach ($line in @(Get-Content -LiteralPath $todayLog -Tail 20 -Encoding UTF8)) { Write-Host $line }
     }
-    Write-Host 'The daily task does not try again today. Fix the cause, then run this script again: the run goes on from where it stopped.'
+    Write-Host 'The scheduled task does not try again today. Fix the cause, then run this script again: the run goes on from where it stopped.'
     Write-Host 'See Troubleshooting in README.md.'
 } else {
     Write-Host "The run failed (exit code $code): it stopped with an error 3 times, so it is closed, or the program could not run. The end of the log:" -ForegroundColor Red
     if (Test-Path -LiteralPath $todayLog) {
         foreach ($line in @(Get-Content -LiteralPath $todayLog -Tail 20 -Encoding UTF8)) { Write-Host $line }
     }
-    Write-Host 'The daily task does not try again today. Fix the cause, then run this script again: it starts a new run.'
+    Write-Host 'The scheduled task does not try again today. Fix the cause, then run this script again: it starts a new run.'
     Write-Host 'See Troubleshooting in README.md.'
 }
 Wait-ForEnter

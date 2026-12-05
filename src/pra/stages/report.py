@@ -153,7 +153,7 @@ class ProseReply(BaseModel):
     items: list[ProseItem]
 
 
-PROSE_PROMPT = """You write short notes for a daily product research report for a dropshipping store
+PROSE_PROMPT = """You write short notes for a product research report for a dropshipping store
 selling to the United States and Brazil. For each product below, write:
 - "why": two or three plain sentences on why this product is worth a small ad test,
   based only on the research notes given.

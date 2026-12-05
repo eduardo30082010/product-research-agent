@@ -152,7 +152,7 @@ BUDGET = "budget"  # web searches and YouTube lookups left after the last finish
 FX = "fx"  # publication date of the run's PTAX rate (the rate itself is runs.fx)
 FAILURES = "failures"  # how many times this run crashed (usage-limit pauses do not count)
 
-RESEARCH_REPEAT_DAYS = 7  # a product and country researched this many days back is not researched again
+RESEARCH_REPEAT_DAYS = 6  # a product and country researched this many days back is not researched again; 6, so a Monday item can come back the next Monday
 MAX_FAILURES = 3  # crashes before a run is closed as failed and the next start begins a new run
 TRACE_SOURCE = "pipeline-trace"  # errors-table source of crash tracebacks, kept out of the report
 
@@ -445,7 +445,7 @@ async def run_pipeline(
     stores_path: Path,
     conn: sqlite3.Connection | None = None,
 ) -> int:
-    """Run or resume the daily run; return the exit code (0 done, 75 paused or resumable, 78
+    """Run or resume the run; return the exit code (0 done, 75 paused or resumable, 78
     configuration problem, 1 closed as failed).
 
     `ctx_factory(conn, run)` builds the run's Ctx and may be async. Without `conn` the
@@ -1197,7 +1197,7 @@ def _shortlist(ctx: Ctx, scored: list[ShortlistItem], skip: set[str] = frozenset
 
     An item without a competitor price is judged as if it had one (provisional): deep research looks
     for that price, and the list is assigned afterwards with the real price source. Items in `skip`
-    (researched in the last RESEARCH_REPEAT_DAYS days) are left out, so a daily run spends its research
+    (researched in the last RESEARCH_REPEAT_DAYS days) are left out, so each run spends its research
     on new products instead of repeating an answer.
     """
     listed = [it for it in scored if _list_with_price(ctx, it) is not None and db.item_id_of(it) not in skip]
@@ -1326,7 +1326,7 @@ def _env(name: str) -> str:
 
 def main_run() -> int:
     """`pra run`: load .env, refuse API billing and missing keys or settings (exit code 78, before
-    any Claude call), then run (or resume) the daily pipeline."""
+    any Claude call), then run (or resume) the pipeline."""
     load_dotenv(ENV_PATH, override=False)
     try:
         assert_plan_billing()

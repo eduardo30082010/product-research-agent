@@ -2,7 +2,7 @@
 
 ## What it does
 
-Once a day, at 05:30, this program looks for products you could sell in your own online store in the United States and in Brazil. It collects ideas from CJ Dropshipping (the supplier), Mercado Livre, competitor Shopify stores and the web. It checks YouTube to see how long interest in a product has lasted. It removes products that break the rules: anything with a battery or a radio (Bluetooth, Wi-Fi), supplements, cosmetics, baby items, clothing and other sized items, fragile items, weapons, and look-alikes of known brands. Code, not Claude, works out the cost, the profit per order and the ad return you need to break even. Claude researches the best candidates and then argues against each one. A product researched in the last 7 days is not researched again, so each daily report spends its research on new products. The result is a daily report with two lists per country and up to 5 products in each list. Every number in the report links to where it came from. When a number could not be found, the report says "unknown". The agent never guesses.
+Three times a week, on Monday, Wednesday and Friday at 05:30, this program looks for products you could sell in your own online store in the United States and in Brazil. It collects ideas from CJ Dropshipping (the supplier), Mercado Livre, competitor Shopify stores and the web. It checks YouTube to see how long interest in a product has lasted. It removes products that break the rules: anything with a battery or a radio (Bluetooth, Wi-Fi), supplements, cosmetics, baby items, clothing and other sized items, fragile items, weapons, and look-alikes of known brands. Code, not Claude, works out the cost, the profit per order and the ad return you need to break even. Claude researches the best candidates and then argues against each one. A product researched in the last 6 days is not researched again, so each report spends its research on new products. The result is a report after each run with two lists per country and up to 5 products in each list. Every number in the report links to where it came from. When a number could not be found, the report says "unknown". The agent never guesses.
 
 ## One-time setup
 
@@ -66,7 +66,7 @@ uv run pra check-keys
 
 `uv run pra spike` makes one small call to each Claude model (Haiku, Sonnet and Opus) and one web search. Each line should say `ok`. `uv run pra check-keys` lists each key as set or missing. It never shows a key's value.
 
-### Step 7: Turn on the daily run
+### Step 7: Turn on the scheduled runs
 
 First see what the script would do. This registers nothing:
 
@@ -74,7 +74,7 @@ First see what the script would do. This registers nothing:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -DryRun
 ```
 
-Then register the daily run:
+Then register the scheduled runs:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
@@ -85,11 +85,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
 What the script sets up in Windows Task Scheduler (Agendador de Tarefas):
 
 - A task named `ProductResearchAgent`, for your Windows user.
-- It starts every day at 05:30, half an hour after YouTube's daily searches renew (05:00 in Brasília). Then it starts again every 5 hours, up to 01:30 the next night. These later starts are retries. A run day goes from 05:00 to 05:00, the same as YouTube's quota day, so the 01:30 start still belongs to the day before. The time assumes the PC is set to Brasília time.
+- It starts every Monday, Wednesday and Friday at 05:30, half an hour after YouTube's daily searches renew (05:00 in Brasília). Then it starts again every 5 hours, up to 01:30 the next night. These later starts are retries. A run day goes from 05:00 to 05:00, the same as YouTube's quota day, so the 01:30 start still belongs to the day before. The time assumes the PC is set to Brasília time.
 - It runs only while you are signed in to Windows. The PC must be on. A locked screen is fine.
 - If the PC was off or asleep at a start time, Windows starts the run as soon as it can after you turn the PC on and sign in.
 - A start does nothing when today's run already finished, when it stopped with exit code 78 or 1 (see below), when the run already started 5 times today, or when a run is going. Here "today" is the run day.
-- A run that paused at the plan usage limit, or stopped with an error (exit code 75), is tried again 5 hours later, up to 4 times. It goes on from where it stopped. A run still paused at the end of the day goes on at the next day's 05:30 start.
+- A run that paused at the plan usage limit, or stopped with an error (exit code 75), is tried again 5 hours later, up to 4 times. It goes on from where it stopped. A run still paused at the end of the day goes on at the next scheduled 05:30 start. From Friday to Monday is 3 days, the longest a paused run can wait and still be resumed.
 - A run that stopped with a setup or sign-in problem (exit code 78), such as a missing key or an expired Claude sign-in, is not tried again by itself: retrying cannot fix it. Fix the cause, then run `scripts\run_now.ps1`. The run goes on from where it stopped. See [Troubleshooting](#troubleshooting).
 - A run that stopped with an error 3 times (exit code 1) is closed and is not tried again by itself: the same error would come back. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
 - A run is stopped after 6 hours. Two runs never go at the same time, even when you also start one by hand.
@@ -102,7 +102,7 @@ To check that the task works, open Task Scheduler, right-click `ProductResearchA
 
 Run the script again after you move the project folder or reinstall uv. It replaces the old task.
 
-To turn the daily run off:
+To turn the scheduled runs off:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Unregister
@@ -116,15 +116,15 @@ Use this when you want a report now, or to start a run again after it stopped wi
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_now.ps1
 ```
 
-If the PC was off at 05:30, you do not need this script. The daily task starts the run by itself soon after you turn the PC on and sign in. Wait about 15 minutes, then look in the log. Use this script only if the log shows that no run started.
+If the PC was off at 05:30, you do not need this script. The scheduled task starts the run by itself soon after you turn the PC on and sign in. Wait about 15 minutes, then look in the log. Use this script only if the log shows that no run started.
 
-It runs the same command as the daily task and writes to the same log. Leave the window open until it says the run ended. A run can take a long time. At the end it shows the result and waits for Enter.
+It runs the same command as the scheduled task and writes to the same log. Leave the window open until it says the run ended. A run can take a long time. At the end it shows the result and waits for Enter.
 
-Two runs never go at the same time. If a run is going, from the daily task or from this script in another window, the script says so and starts nothing. In the same way, a start of the daily task does nothing while your run is going.
+Two runs never go at the same time. If a run is going, from the scheduled task or from this script in another window, the script says so and starts nothing. In the same way, a start of the scheduled task does nothing while your run is going.
 
 It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that day's `data\logs\day-<yyyyMMdd>.done` file first.
 
-Before it starts, it clears the day's notes. So if your run pauses at the plan usage limit, the daily task tries again 5 hours later, up to 4 times. You can also start this script again after the limit resets.
+Before it starts, it clears the day's notes. So if your run pauses at the plan usage limit, the scheduled task tries again 5 hours later, up to 4 times. You can also start this script again after the limit resets.
 
 ## API keys
 
@@ -163,7 +163,7 @@ Without it no product can qualify for a list, because YouTube history is the dur
 5. Edit the new key. Under **API restrictions**, choose **Restrict key**, select **YouTube Data API v3**, and click **Save**.
 6. Copy the key into `YOUTUBE_API_KEY`.
 
-Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). The daily run starts at 05:30, so a run you start by hand after 05:00 uses up the searches of the next daily run.
+Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). A scheduled run starts at 05:30, so a run you start by hand after 05:00 on a Monday, Wednesday or Friday uses up the searches of that day's scheduled run.
 
 ### 3. Mercado Livre (optional)
 
@@ -298,7 +298,7 @@ The agent's exit codes:
 
 A start that does nothing ends with 0 when today's run finished, with 78 or 1 when today's run stopped with that code, and with 75 when the run was already started 5 times today or another run is going.
 
-- **Exit code 75 (plan usage limit or an error).** The run saved its progress and stopped. The log says why. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. A run still paused at the end of the day goes on at the next day's 05:30 start. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times today", run `scripts\run_now.ps1` after the limit resets.
+- **Exit code 75 (plan usage limit or an error).** The run saved its progress and stopped. The log says why. The task starts again 5 hours later, up to 4 times, and the run goes on from where it stopped. A run still paused at the end of the day goes on at the next scheduled 05:30 start. A paused run can be resumed for 3 days after it started. After that, the next run starts fresh. If the log says "Skipped: the run was started 5 times today", run `scripts\run_now.ps1` after the limit resets.
 - **Exit code 78 (setup or sign-in problem).** The end of the log says what is wrong, for example a key missing from `.env`, `ANTHROPIC_API_KEY` or another Claude variable set, a `config/settings.toml` that cannot be read, or Claude Code not signed in. Later starts that day only write "Skipped: today has a run that stopped with exit code 78" in the log. Fix the cause, then run `scripts\run_now.ps1`. A run that had started goes on from where it stopped, for up to 3 days after it first started.
 - **Exit code 1 (failed).** The run stopped with an error 3 times, so it is closed: the same error came back each time, for example a bug or data the agent cannot read. Read the end of the log. Later starts that day only write "Skipped: today has a run that stopped with exit code 1" in the log. Fix the cause, then run `scripts\run_now.ps1`. It starts a new run.
 - **Each start is in the log.** A run writes a line when it starts, with the number of the start today, and a line with its exit code when it ends. After exit code 78 or 1 it adds a line that says what to do. A start that had nothing to do writes a line that begins with "Skipped" and says why. The one exception: a start while another run is writing that same log leaves no line.
@@ -324,8 +324,8 @@ Runs use your Claude Pro plan's usage: the same 5-hour limit and weekly limit as
 
 ## Where things are
 
-- `reports/`: the daily reports.
+- `reports/`: the reports, one per run.
 - `data/`: the agent's database, logs and saved sign-ins. Do not share this folder.
 - `config/`: your settings and competitor stores.
 - `.env`: your keys.
-- `scripts/`: `register_task.ps1` (daily run) and `run_now.ps1` (run now).
+- `scripts/`: `register_task.ps1` (scheduled runs) and `run_now.ps1` (run now).
