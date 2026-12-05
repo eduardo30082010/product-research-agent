@@ -102,13 +102,20 @@ def test_resume_within_3_days(tmp_path):
 
 def test_abandon_after_3_days(tmp_path):
     c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0); finish_run(c, r.id, "paused")
-    r2 = start_or_resume_run(c, T0 + timedelta(days=3, minutes=1))
+    r2 = start_or_resume_run(c, T0 + timedelta(days=3, hours=1, minutes=1))
     assert r2.id != r.id and status_of(c, r.id) == "abandoned"
 
 
 def test_resume_at_exactly_3_days(tmp_path):
     c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0); finish_run(c, r.id, "paused")
     r2 = start_or_resume_run(c, T0 + timedelta(days=3))
+    assert r2.id == r.id and r2.resumed
+
+def test_a_friday_run_resumes_at_the_monday_start(tmp_path):
+    # Review finding: a Friday 05:30 run is resumed at Monday's 05:30 start, 3 days later; the
+    # Monday start may come a few seconds later in the day than the Friday one did.
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0); finish_run(c, r.id, "paused")
+    r2 = start_or_resume_run(c, T0 + timedelta(days=3, seconds=30))
     assert r2.id == r.id and r2.resumed
 
 

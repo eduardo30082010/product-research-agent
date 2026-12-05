@@ -21,7 +21,7 @@ from pra.models import Pick, Signals, StoredPick
 
 T = TypeVar("T", bound=BaseModel)
 
-RESUME_WINDOW = timedelta(days=3)
+RESUME_WINDOW = timedelta(days=3, hours=1)  # the hour: a Friday 05:30 run resumes at Monday's 05:30 start, whatever its lag
 FINAL_STATUSES = ("done", "paused", "abandoned", "failed")
 OPEN_STATUSES = ("paused", "running")
 
