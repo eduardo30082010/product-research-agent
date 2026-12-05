@@ -95,7 +95,7 @@ What the script sets up in Windows Task Scheduler (Agendador de Tarefas):
 - A run is stopped after 6 hours. Two runs never go at the same time, even when you also start one by hand.
 - It also runs on battery power.
 - While a run is going, a black command window is open on your screen. Leave it open: closing it stops the run. A start that has nothing to do opens it for a second.
-- Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, one file per day, for example `data\logs\run-20261206.log`.
+- Everything the run prints goes to `data\logs\run-<yyyyMMdd>.log`, one file per day, for example `data\logs\run-20261207.log`.
 - The task keeps short notes on each run day in `data\logs`, named after the date the day starts on: `data\logs\day-<yyyyMMdd>.done` when the run finished, `.failed` with the exit code (78 or 1) when it stopped with a problem that needs you, and `.starts` with the number of starts.
 
 To check that the task works, open Task Scheduler, right-click `ProductResearchAgent` and choose **Run**. This starts a full run, so do it on a day when you want a report. Then look at the log. If today's run already finished or stopped with exit code 78 or 1, the start does nothing, and the log says "Skipped".
@@ -163,7 +163,7 @@ Without it no product can qualify for a list, because YouTube history is the dur
 5. Edit the new key. Under **API restrictions**, choose **Restrict key**, select **YouTube Data API v3**, and click **Save**.
 6. Copy the key into `YOUTUBE_API_KEY`.
 
-Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). A scheduled run starts at 05:30, so a run you start by hand after 05:00 on a Monday, Wednesday or Friday uses up the searches of that day's scheduled run.
+Google allows 100 searches (10,000 units) a day. One run uses up to 96 searches (9,600 units), so do not start two runs in one Google day. The Google day starts at midnight US Pacific time: 05:00 in Brasília (04:00 during US summer time). A scheduled run starts at 05:30, so a run you start by hand after 05:00 on a Monday, Wednesday or Friday uses up the searches of that day's scheduled run. A hand run on another day does not, but the products it researches are skipped for 6 days, so the next scheduled run researches other ones.
 
 ### 3. Mercado Livre (optional)
 

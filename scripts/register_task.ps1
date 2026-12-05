@@ -64,6 +64,9 @@ Removes the task instead of registering it.
 .PARAMETER DryRun
 Prints what would be registered (or removed). Changes nothing.
 
+.PARAMETER Now
+For tests: the time the first run is counted from. Default: the current time.
+
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -DryRun
 
@@ -73,7 +76,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 
 [CmdletBinding()]
 param(
     [switch]$Unregister,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [datetime]$Now = (Get-Date)
 )
 
 Set-StrictMode -Version 2.0
@@ -236,9 +240,8 @@ $CommandLine = '"' + $CmdExe + '" ' + $Arguments
 # registering never counts as a missed run that would start at once.
 $RunDays = [DayOfWeek]::Monday, [DayOfWeek]::Wednesday, [DayOfWeek]::Friday
 $timeOfDay = [datetime]::ParseExact($RunTime, 'HH:mm', $Invariant).TimeOfDay
-$now = Get-Date
-$firstRun = $now.Date.Add($timeOfDay)
-while ($RunDays -notcontains $firstRun.DayOfWeek -or $firstRun -le $now) {
+$firstRun = $Now.Date.Add($timeOfDay)
+while ($RunDays -notcontains $firstRun.DayOfWeek -or $firstRun -le $Now) {
     $firstRun = $firstRun.AddDays(1)
 }
 $trigger = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek Monday, Wednesday, Friday -At $firstRun

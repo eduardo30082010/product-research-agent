@@ -81,7 +81,9 @@ GUARD = (
     "Set-Item -Path ('function:' + $verb + '-ScheduledTask') "
     "-Value { throw 'blocked by tests/test_scripts.py' } }; "
     "$switches = @{}; "
-    "foreach ($name in ($env:PRA_TEST_SWITCHES -split ',')) { if ($name) { $switches[$name] = $true } }; "
+    "foreach ($name in ($env:PRA_TEST_SWITCHES -split ',')) { "
+    "if ($name -match '^(\w+)=(.*)$') { $switches[$Matches[1]] = $Matches[2] } "
+    "elseif ($name) { $switches[$name] = $true } }; "
     "& $env:PRA_TEST_SCRIPT @switches; "
     "exit $LASTEXITCODE"
 )
@@ -89,7 +91,7 @@ GUARD = (
 
 def _script_call(script: Path, *switches: str, env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """The powershell.exe arguments and environment that run a script behind GUARD, with
-    -ExecutionPolicy Bypass as the README does."""
+    -ExecutionPolicy Bypass as the README does. A switch "-Name=value" passes a value."""
     env = dict(
         env,
         PRA_TEST_SCRIPT=str(script),
@@ -292,6 +294,22 @@ def test_register_dry_run_prints_the_command_line(register_dry_run):
     assert first, out
     first_run = datetime.strptime(first.group(1), "%Y-%m-%d %H:%M")
     assert first_run.weekday() in (0, 2, 4) and first_run > datetime.now(), first_run
+
+
+@needs_powershell
+@pytest.mark.parametrize("now, first", [
+    ("2026-12-08T10:00:00", "2026-12-09 05:30"),  # a Tuesday: the Wednesday start
+    ("2026-12-07T06:00:00", "2026-12-09 05:30"),  # a Monday after 05:30: not a start already past
+    ("2026-12-07T05:00:00", "2026-12-07 05:30"),  # a Monday before 05:30: that same morning
+    ("2026-12-11T06:00:00", "2026-12-14 05:30"),  # a Friday after 05:30: the Monday start
+])
+def test_register_first_run_is_the_next_monday_wednesday_or_friday(
+    no_real_task, no_api_key_outside_process, fake_uv, tmp_path, now, first
+):
+    _, env = fake_uv
+    code, out = _run_script(REGISTER, "-DryRun", f"-Now={now}", env=env, cwd=tmp_path)
+    assert code == 0, out
+    assert re.search(rf"^Schedule:.*first run {first}\s*$", out, re.MULTILINE), out
 
 
 @needs_powershell
