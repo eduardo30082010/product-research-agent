@@ -23,7 +23,7 @@ ENV_EXAMPLE_PATH = ROOT / ".env.example"
 TOKEN_PATH = DEFAULT_TOKEN_PATH
 RUN_NEEDS = ("CJ_API_KEY", "YOUTUBE_API_KEY")  # Mercado Livre is optional; without YouTube nothing can be listed
 STANDARD_KEYS = ("CJ_API_KEY", "YOUTUBE_API_KEY", "ML_CLIENT_ID", "ML_CLIENT_SECRET", "ML_REDIRECT_URI",
-                 "ML_REFRESH_TOKEN")
+                 "ML_REFRESH_TOKEN", "PRA_N8N_WEBHOOK_URL", "PRA_N8N_SECRET")
 
 
 class Ok(BaseModel):

@@ -864,7 +864,8 @@ SECRET_PATTERNS = {
     "JSON web token": r"\beyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}",
     "long random string": r"\b(?=[0-9A-Za-z_\-]*\d)(?=[0-9A-Za-z_\-]*[A-Za-z])[0-9A-Za-z_\-]{32,}\b",
 }
-NOT_SECRET_VALUES = {"ML_REDIRECT_URI": {"https://localhost/", "https://www.google.com/"}}
+NOT_SECRET_VALUES = {"ML_REDIRECT_URI": {"https://localhost/", "https://www.google.com/"},
+                     "PRA_N8N_WEBHOOK_URL": {"http://localhost:5678/webhook/pra-run"}}
 
 
 def _leaked_secret_names(text: str) -> list[str]:

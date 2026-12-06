@@ -180,6 +180,25 @@ It improves the Brazil signals. The agent runs without it.
 
 If the DevCenter shows a request form instead of letting you create an app, skip Mercado Livre. The agent runs without it.
 
+### 4. Telegram report (optional)
+
+When a run finishes, n8n can send you a Telegram message with a short summary and the report attached. It also sends an alert when a run stopped with exit code 78 or 1 and needs you. A paused run (exit code 75) sends nothing, because it is tried again by itself. This uses no Claude usage. If n8n is off, the run still ends normally and the log says "Telegram report not sent".
+
+It needs n8n running on this PC at `http://localhost:5678`, with the workflow "PRA run report" published.
+
+1. In Telegram, open @BotFather, send `/newbot` and follow the steps. It gives you a bot token. Keep it secret: anyone with it can control the bot.
+2. In n8n, open **Credentials**, add a **Telegram API** credential and paste the token there. Do not paste the token anywhere else.
+3. Send your new bot any message, so it can answer you.
+4. Make a secret for the webhook. In PowerShell: `[guid]::NewGuid().ToString('N')`. In n8n, add a **Header Auth** credential with the name `X-PRA-Secret` and that value.
+5. Add these two lines to `.env`, and paste your secret right after `PRA_N8N_SECRET=`:
+
+   ```
+   PRA_N8N_WEBHOOK_URL=http://localhost:5678/webhook/pra-run
+   PRA_N8N_SECRET=
+   ```
+
+To turn it off, leave both values empty.
+
 ### Nothing else needs a key
 
 Claude uses your Pro sign-in. The exchange rate (Banco Central do Brasil PTAX) and Shopify stores are public.

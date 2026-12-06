@@ -1213,6 +1213,20 @@ def test_refuses_with_api_key(tmp_path, monkeypatch, capsys, name, value):
     assert not (tmp_path / "data").exists()
 
 
+def test_main_run_notifies_once_with_its_exit_code(tmp_path, monkeypatch):
+    _isolate_paths(monkeypatch, tmp_path, "PRA_N8N_WEBHOOK_URL=http://localhost:5678/webhook/pra-run\n"
+                                          "PRA_N8N_SECRET=s3cr3t\n")
+    _undo_env(monkeypatch, "CJ_API_KEY", "PRA_N8N_WEBHOOK_URL", "PRA_N8N_SECRET")
+    calls = []
+    monkeypatch.setattr(pipeline.notify, "notify", lambda *a, **k: calls.append((a, k)))
+
+    assert pipeline.main_run() == 78  # CJ_API_KEY is missing
+    assert len(calls) == 1
+    (code, line, reports), kw = calls[0]
+    assert code == 78 and "CJ_API_KEY" in line and reports == tmp_path / "reports"
+    assert kw == {"url": "http://localhost:5678/webhook/pra-run", "secret": "s3cr3t"}
+
+
 def test_refuses_when_env_file_sets_api_key(tmp_path, monkeypatch, capsys):
     _undo_env(monkeypatch, *KEY_NAMES)
     _isolate_paths(monkeypatch, tmp_path, "CJ_API_KEY=cj-test-key\nANTHROPIC_API_KEY=sk-ant-from-file\n")

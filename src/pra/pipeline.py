@@ -87,7 +87,7 @@ from urllib.parse import quote_plus
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
-from pra import db
+from pra import db, notify
 from pra.config import DEFAULT_SETTINGS_PATH, ROOT, ConfigError, Settings, assert_plan_billing, load_settings
 from pra.economics import compute_economics
 from pra.filters import hard_filter, model_excluded
@@ -367,8 +367,12 @@ def _usable_rate(fx: Any) -> bool:
     return isinstance(fx, (int, float)) and not isinstance(fx, bool) and math.isfinite(fx) and fx > 0
 
 
+_said: list[str] = []  # the last line _say printed: the run's result, for the Telegram report
+
+
 def _say(line: str, *, err: bool = False) -> None:
     """Print one line; fall back to ASCII escapes on a console that cannot show a character."""
+    _said[:] = [line]
     stream = sys.stderr if err else sys.stdout
     try:
         print(line, file=stream)
@@ -1325,8 +1329,18 @@ def _env(name: str) -> str:
 
 
 def main_run() -> int:
-    """`pra run`: load .env, refuse API billing and missing keys or settings (exit code 78, before
-    any Claude call), then run (or resume) the pipeline."""
+    """`pra run`: the run below, then its result to the n8n webhook for the Telegram report
+    (only when .env sets PRA_N8N_WEBHOOK_URL and PRA_N8N_SECRET; it never changes the exit code)."""
+    _said.clear()
+    code = _main_run()
+    notify.notify(code, _said[-1] if _said else "", REPORTS_DIR,
+                  url=_env("PRA_N8N_WEBHOOK_URL"), secret=_env("PRA_N8N_SECRET"))
+    return code
+
+
+def _main_run() -> int:
+    """Load .env, refuse API billing and missing keys or settings (exit code 78, before any
+    Claude call), then run (or resume) the pipeline."""
     load_dotenv(ENV_PATH, override=False)
     try:
         assert_plan_billing()
