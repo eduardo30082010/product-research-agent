@@ -28,6 +28,7 @@ Anti-goals (failure even if it runs):
 - Invented claims on the site: fake reviews, invented sales counts, fake scarcity timers, specs not in the supplier data, delivery times shorter than the pick's freight data. (US FTC rule on fake reviews; Brazil's consumer code.)
 - Policy pages with invented business details (legal name, tax id, address).
 - A generic template look. The design skills exist to prevent it.
+- An image that shows the product differently from the real CJ item (shape, colour, size, parts). The site would promise something that does not ship.
 - Silent cost growth: the build must stay inside the Claude Pro plan.
 
 ## 3. Constraints
@@ -49,6 +50,7 @@ Anti-goals (failure even if it runs):
 ## 5. Decisions made by the owner
 
 - Store platform: Shopify.
+- Raster images (hero, lifestyle, banners) are made by the owner in ChatGPT with their paid plan, from prompts the agent writes. No image API, no automation of the ChatGPT website (its terms forbid it, and it breaks easily). Logos stay SVG.
 - One brand for both countries.
 - A niche brand: later picks in the same niche join the same store.
 - The brand agent starts only on a pick the owner approves.
@@ -80,9 +82,11 @@ Each stage saves its output before the next one starts, so a build can pause and
 2. **Rank inspiration stores** (code): for each competitor store, collect free signals: review count on the product page (schema.org `aggregateRating`), domain age (RDAP creation date), catalog size, Mercado Livre sold count when the store also sells there. Rank them and keep the top 3 to 5. Each signal is labelled as an estimate. One request per page, no retries on 429; a store whose pages do not load is ranked on what is known. Take desktop and mobile screenshots of the home page and product page of each kept store with Playwright.
 3. **Directions** (Claude session, Opus 5.5, design skills loaded): from the brief and the screenshots, write a short teardown of what the inspiration stores do well and badly, and the niche the brand will cover. Then 3 directions, each with: name, one-line positioning in English and Portuguese, logo as SVG (main and icon), colour palette, font pairing (Google Fonts or Shopify font library only, for licensing), and why the name reads well in both languages. Output validated against a schema.
 4. **Name checks** (code): for each name, domain availability through RDAP for `.com` and `.com.br`; trademark search in the US (USPTO) and Brazil (INPI) where a free source exists, otherwise "unknown, check by hand" with the search link; a similarity check against the inspiration stores' names. A name with an exact live trademark match in the relevant classes, or too close to an inspiration store's name, is replaced once by the session (at most one retry). Results stay as evidence with links and dates; "unknown" is never turned into "free".
-5. **Owner choice**: Telegram message with the 3 directions (logos rendered to PNG), the name-check results, and the commands to run. The owner runs `brand choose`, creates the Shopify store (section 10) and puts its token in `.env`, then runs `brand resume`. The build waits; it uses no usage while waiting.
+5. **Owner choice**: Telegram message with the 3 directions (logos rendered to PNG), the name-check results, and the commands to run. The owner runs `brand choose`; the build continues to the brand kit. While waiting it uses no usage.
 6. **Brand kit** (Claude session, design skills loaded): final logo files (main, icon, favicon, social avatar, light and dark), `tokens.json` (colours, type scale, spacing), `DESIGN.md`, a voice guide in English and Portuguese with words to use and avoid.
-7. **Site** (Claude session, Sonnet 5.5, design skills and Playwright loaded): a copy of the shared base theme (`base_theme/`, Shopify Online Store 2.0, built on Dawn, Shopify's free reference theme), restyled for the brand: homepage, product page, about page, collection page. The session may add sections to the brand's copy; a section that proves useful is moved into the base by hand later. Product copy in English and Portuguese written from the pick's data; the research's top complaints become answers on the page. The session checks its own work with screenshots of the store's preview and iterates within a turn cap. At the cap, the build stops with its work saved and tells the owner in Telegram; the owner finishes in a Claude Code session.
+6a. **Image prompts** (same session, `prompt-master` loaded): one prompt per image the site needs (hero, 2 to 4 lifestyle scenes, one banner), written for ChatGPT image generation, in the kit's style, with size and aspect ratio. A prompt for an image that shows the product names the CJ photo the owner must attach as a reference and says the product must stay exactly as in that photo. Saved as `brands/<slug>/images/prompts.md`.
+6b. **Owner step** (second and last pause): Telegram message with the prompts, the CJ photos to attach, and the setup steps. The owner generates the images in ChatGPT and saves them in `brands/<slug>/images/inbox/` with the file names the prompts give; creates the Shopify store (section 10) and puts its token in `.env`; then runs `brand resume`. Missing images do not block the build: their slots use CJ photos and are listed in the final message.
+7. **Site** (Claude session, Sonnet 5.5, design skills and Playwright loaded): a copy of the shared base theme (`base_theme/`, Shopify Online Store 2.0, built on Dawn, Shopify's free reference theme), restyled for the brand: homepage, product page, about page, collection page. The session may add sections to the brand's copy; a section that proves useful is moved into the base by hand later. Images from `images/inbox/`: the session compares each image that shows the product with the CJ photo and does not use one where the product looks different (listed in the final message). Code checks format and size and converts to WebP. Product copy in English and Portuguese written from the pick's data; the research's top complaints become answers on the page. The session checks its own work with screenshots of the store's preview and iterates within a turn cap. At the cap, the build stops with its work saved and tells the owner in Telegram; the owner finishes in a Claude Code session.
 8. **Upload** (code): Shopify CLI pushes the theme as an unpublished theme. The Admin GraphQL API creates the product (CJ images, variants, prices per market from the pick's economics), the policy pages, the two markets and the Portuguese translations.
 9. **Check and notify** (code): `shopify theme check`, desktop and mobile screenshots in both languages, a list of anything left as placeholder, then a Telegram message with the screenshots and the preview link. The owner reviews and publishes. Changes after review happen in a normal Claude Code session in the brand's folder.
 
@@ -151,6 +155,20 @@ Measure or confirm, each with a short note in `docs/spike-notes.md`. Items 1 and
 ## 15. Left to the builder
 
 - Exact schemas, prompt wording, turn and screenshot caps (after the spike).
-- Which installed design skills the sessions load: decided once the owner's new skills are installed and inspected under the rule in the owner's global `CLAUDE.md`.
+- The exact skill set per session, from the skills installed and inspected on 2026-12-07/08 (see section 16). Sessions load skills from `~/.claude/skills` only if the spike (section 13, item 1) shows the SDK can; otherwise the section 5 fallback applies.
 - Store ranking weights.
 - Admin API scopes and GraphQL mutations.
+
+## 16. Installed skills and where they serve
+
+Inspected under the owner's global `CLAUDE.md` rule and installed in `~/.claude/skills` on 2026-12-07/08.
+
+| Stage | Skills |
+|---|---|
+| 3 Directions | `competitor-branding`, `brand-positioning`, `brand-naming`, `logo-design`, `ui-ux-pro-max` (palettes, font pairings with licences) |
+| 6 Brand kit | `logo-design` (variants, 16 px test), `brand-voice`, `brand`, `design-system` |
+| 6a Image prompts | `prompt-master` |
+| 7 Site | `shopify` (Liquid, theme validation, Admin API, CLI), `impeccable`, `design-taste-frontend`, `ui-ux-pro-max` (UX checklist) |
+| 9 Product pages (add to brand) | `brand-voice`, `shopify` |
+
+Never used by the brand agent: the `design` skill's logo, icon and CIP generators (paid image APIs: Gemini, AtlasCloud, MuAPI, UberLLM). The `shopify` skill runs with telemetry opted out (`~/.config/shopify-ai-toolkit/opt-out`), installed without its plugin hooks.
