@@ -1,67 +1,62 @@
-"""Evidence check for competitor prices that deep research read on public pages (spec section 14).
+"""Competitor prices for an item without one: code reads them from shop pages (spec section 14).
 
-The model only reports prices; this code decides which ones count. An invented price is the worst
-failure of this agent, so every doubt rejects the price. A price is accepted only when:
+The price check's model call only searches and names shop pages from its search results; it opens none,
+because shops refuse Claude's page fetcher (2026-12-07 run: every page answered 403 or 429). This code
+opens each page from this PC and reads the price the shop publishes for machines: its schema.org
+Product data (JSON-LD) or its product:price meta tags. No model ever states a number, so no price can
+be invented. A price is kept only when:
 
-- its currency is the country's (USD for the US, BRL for Brazil), and its value is a positive number;
-- its link is a public http(s) page that is not for shoppers in another country;
-- a web tool result of the same Claude call comes from that page: the opened page, or one search hit with
-  its own text. Plain search text (links, then words about all of them) ties no number to a link, so it
-  confirms nothing. A page that did not open in that call confirms nothing either;
-- its number appears in that result as a whole number token, not inside a link, with a currency or the
-  word "price" next to it, and with no other currency near it. In Brazil a number without a currency
-  counts only on a .br site;
-- the words next to the number do not give it another meaning: an instalment, an old price, a discount,
-  shipping, a minimum order, a range, a price per unit, a rating or a measure. A number that the page
-  calls an old price once is not accepted from another place on that page;
-- the model did not write that number in the tool call itself: the answer often repeats the question.
+- its page appears in the search results of the same call, is a public http(s) page that is not a copy
+  of another host's page, and is not for shoppers in another country (also after redirects);
+- the page opens at the first try: a shop that refuses is skipped, never worked around;
+- the page's own data gives a positive price in the country's currency (USD for the US, BRL for Brazil)
+  for an offer that is not out of stock, used or refurbished.
 
-Each page gives one price, the lowest confirmed one, so pack sizes and variants cannot outvote other sites.
+Each page gives one price, the lowest offer, so pack sizes and variants cannot outvote other sites.
 """
 
 from __future__ import annotations
 
 import html
+import json
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator
 from datetime import date
 from urllib.parse import unquote, urlsplit
 
+import httpx
 from pydantic import BaseModel, ValidatorFunctionWrapHandler, field_validator
 
-from pra.llm import ToolResult
+from pra.http import SourceError, get_page
 from pra.models import CompetitorPrice, Country
 
 MAX_PRICES = 6  # accepted prices kept per product
+MAX_PAGES = 8  # pages the model may name, and code opens, per product
 MAX_TITLE_CHARS = 160
 CURRENCIES = {"US": "USD", "BR": "BRL"}
 
-# Why a price was rejected; counted in one line of the run summary.
-NO_VALUE = "no usable price"
-WRONG_CURRENCY = "wrong currency"
+# Why a page gave no price; counted in one line of the run summary.
 NO_LINK = "no usable link"
 OTHER_COUNTRY = "page for another country"
-REFUSED = "page did not open"
-NO_PAGE = "page not in the web tool results"
-NO_NUMBER = "price not on that page"
-REPEATED = "page already has a price"
+NO_PAGE = "page not in the search results"
 COPY = "copy of a page on another host"
+REPEATED = "page already listed"
+REFUSED = "page did not open"
+NO_PRICE = "no price data on the page"
+WRONG_CURRENCY = "price in another currency"
 
 # Archives, caches, translators and reader proxies serve copies of other sites' pages. Using one
-# would be a way around a shop that refuses the agent, so none of them can confirm a price.
+# would be a way around a shop that refuses the agent, so none of them can give a price.
 _COPY_HOSTS = ("archive.org", "archive.ph", "archive.today", "archive.is", "archive.li", "archive.vn",
                "archive.md", "archive.fo", "webcache.googleusercontent.com", "translate.goog",
                "translate.google.com", "cachedview.com", "cc.bingj.com", "r.jina.ai", "12ft.io",
                "removepaywall.com", "textise.net", "proxysite.com", "croxyproxy.com")
 
 
-class PriceRow(BaseModel):
-    """One price as the model reports it. Everything is optional: an odd row is rejected, not the reply."""
+class PageRow(BaseModel):
+    """One page the model names. Everything is optional: an odd row is rejected, not the reply."""
 
-    price: float | None = None
-    currency: str | None = None
     url: str | None = None
     title: str | None = None
 
@@ -145,195 +140,154 @@ def _other_country(url: str, country: Country) -> bool:
     return False
 
 
-def _readable(text: str) -> str:
-    """A tool result's text without web addresses, so their digits are not prices."""
-    return _URL.sub(" ", html.unescape(text).replace("\\$", "$"))
+# --- the price a page publishes ----------------------------------------------------------
+
+_LD = re.compile(r"""<script\b[^>]*\btype\s*=\s*["']?application/ld\+json[^>]*>(.*?)</script\s*>""",
+                 re.IGNORECASE | re.DOTALL)
+_META = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
+_ATTR = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
+# 24.99, 1,299.00, 89,90 (Brazil), 1.299,90: the last separator before 1 or 2 digits is the decimal point.
+_AMOUNT = re.compile(r"(\d{1,3}(?:([.,])\d{3})+|\d+)(?:([.,])(\d{1,2}))?")
+_NOT_NEW_OR_GONE = re.compile(r"outofstock|soldout|discontinued|used|refurbished|damaged", re.IGNORECASE)
+_NOT_THE_PRICE = re.compile(r"listprice|strikethrough|msrp|suggested|minimum|maximum", re.IGNORECASE)
 
 
-# --- numbers and currencies --------------------------------------------------------------
-
-_NUMBER = re.compile(r"(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*")  # always the whole run: 124.99, never its 24.99
-_VALUE = re.compile(r"(\d+|\d{1,3}(?:,\d{3})+(?!,)|\d{1,3}(?:\.\d{3})+(?!\.))(?:[.,](\d{1,2}))?")
-
-_CODES = ("(?i:USD|BRL|EUR|GBP|CAD|AUD|NZD|MXN|ARS|CLP|COP|INR|JPY|CNY|RMB|CHF|SEK|NOK|DKK|PLN|HKD|SGD|AED|ZAR"
-          "|PEN|UYU|TRY|ILS|THB|PHP|MYR|IDR|KRW|TWD)")
-_SYMBOL = "[£¥€₹₩₽₺₫₱₪₴฿]"
-_SIGN = (rf"(?:(?<![A-Za-z])(?:{_CODES}|US|R|AR|AU|CA|C|CL|HK|MX|NZ|SG)\s|(?<![A-Za-z]){_CODES}|[A-Z]{{1,3}})?\$"
-         rf"|{_SYMBOL}")
-_NAMES = (r"(?i:reais|dollars?|d[óo]lar(?:es)?|euros?|pesos|sterling|rupees?|r[úu]pias|yen|yuan|francs?|rands?"
-          r"|canad(?:ian|ense)s?|australian[oa]?s?|new\s+zealand|mexican[oa]?s?|singapore|hong\s+kong)")
-_CURRENCY = re.compile(rf"{_SIGN}|(?<![A-Za-z])(?:{_CODES}|{_NAMES})(?![A-Za-z])")
-_GAP = r"""[\s*_"':=]{0,4}"""
-_BEFORE = re.compile(rf"(?:{_SIGN}|(?<![A-Za-z]){_CODES}){_GAP}\Z")
-# A currency followed by a number belongs to that number: in "BRL 89.90 USD 24.99" the 89.90 is in BRL.
-_AFTER = re.compile(
-    rf"[\s*_]{{0,3}}(?:(?:{_CODES}|(?i:reais|dollars?|d[óo]lares))(?![A-Za-z])|{_SYMBOL})(?!\s?\d)")
-_PRICE_WORD = re.compile(
-    r"""(?:price[ds]?|pre[çc]os?|valor)(?:\s+(?:is|of|at|now|de|é|por))*[\s*_"':=|]{1,5}\Z""", re.IGNORECASE)
-_EXPLICIT_USD = frozenset({"US$", "U$", "USD$", "USD"})
-_MARKS = {**dict.fromkeys([*_EXPLICIT_USD, "$", "DOLLAR", "DOLLARS", "DÓLAR", "DÓLARES", "DOLAR", "DOLARES"], "USD"),
-          **dict.fromkeys(["R$", "BRL$", "BRL", "REAIS"], "BRL")}
-# A plain "$" on a page that names another dollar or peso anywhere can be that one.
-_OTHER_DOLLAR = re.compile(
-    r"(?<![A-Za-z])(?:(?:CAD|AUD|NZD|HKD|SGD|MXN|ARS|CLP|COP)(?![A-Za-z])|(?:CA|C|AU|A|NZ|HK|S|MX)\$"
-    r"|(?i:(?:canadian|australian|new\s+zealand|hong\s+kong|singapore|mexican)\s+(?:dollars?|pesos?|prices?)|pesos)"
-    r"(?![A-Za-z]))")
-_NEAR = 30  # characters on each side of a number where another currency is a doubt
-
-# --- what the words next to an amount say about it ----------------------------------------
-
-_W = "(?<![A-Za-zÀ-ÿ])"  # start and end of a word; "_" and digits are not part of one
-_E = "(?![A-Za-zÀ-ÿ])"
-# From a word to the amount: directly ("list price is $49.99") or across a few words ("shipping costs about $5.99").
-_LINK = (r"(?:[\s_-]*(?:price|pre[çc]o|value|valor))?"
-         r"(?:\s+(?:is|was|of|at|as|de|em|for|era|shows?|sells?|sold|priced|costs?|listed))*"
-         r"""[\s*_"':=(|>-]{0,6}\Z""")
-_REACH = r"(?:[^\d$€£.,;!?)|\n]{0,24}|[\s|:*_-]{0,6})\Z"  # another line or table cell is another subject
-_HIGH_END = r"(?:[$€£]\s?[\d.,]*\d|\d[.,]\d{2})[\s*_]*"  # the amount a range starts with
-
-_OLD_BEFORE = re.compile(
-    rf"~~[*_]*\Z|{_W}(?:was|were|era|antes|before(?:\s+(?:the\s+)?(?:discount|sale))?|old|former(?:ly)?|previous(?:ly)?"
-    r"|anterior|antigo|cheio|de\s+tabela|sugerido|original(?:ly)?(?:\s+(?:priced|sold|listed))?|list(?=[\s_-]*price)"
-    r"|(?:recommended|suggested)(?:\s+retail)?(?=[\s_-]*price)|msrp|r\.?r\.?p\.?|srp|compare[\s_-]*at|strike\w*|struck"
-    r"|crossed[\s-]*out|(?:down|reduced|discounted|dropped|lowered|cut|slashed)\s+from|instead\s+of|em\s+vez)" + _LINK,
-    re.IGNORECASE)
-_OLD_AFTER = re.compile(
-    r"[\s*_]*(?:→|->|=>)|(?:[^\S\n]|[*_(\[-]){0,3}(?:was|original(?:ly)?(?=\s*(?:[).,;]|price|\Z))|old|crossed"
-    rf"|struck|strike\w*|list\s+price|msrp|rrp|riscado|antes){_E}"
-    # "$24.99 (was $49.99)": the word belongs to the next amount
-    r"(?!(?:\s+price)?(?:\s+(?:is|was|of|at|priced))*[\s:*_]*(?:[A-Z]{0,3}\$|[€£]|[A-Z]{3})?\s?\d)", re.IGNORECASE)
-_DE = re.compile(rf"{_W}de\s*(:?)[\s*_]*\Z", re.IGNORECASE)  # "De R$ 499,00 por R$ 249,00"
-_POR = re.compile(rf".{{0,40}}?{_W}por{_E}", re.IGNORECASE | re.DOTALL)
-
-_OTHER_BEFORE = re.compile("|".join([
-    r"[-−–+]\Z|\+\s\Z",
-    # 12x de R$ 9,99, but not "10x sem juros ou R$ 249,00"
-    rf"\d\s*[x×]{_E}(?:(?!{_W}(?:ou|or){_E})[^\d$€£.,;!?)|\n]){{0,24}}\Z",
-    r"(?<![\d.,$])(?<!\$\s)\d{1,2}\s+(?:for|por)\s*\Z",  # 2 for $44.99
-    _HIGH_END + rf"(?:[-−–—]|(?:to|a|and|e|at[ée]){_E})\s*\Z",
-    rf"(?<!pre[çc]o\s)(?<!valor\s)(?<!partir\s){_W}de[\s*_]*\Z",  # parcelas de, desconto de, acima de
-    rf"{_W}(?:over|above|under|below|up\s+to|at\s+least|more\s+than|less\s+than|min(?:imum)?\.?|m[íi]nim[oa]|acima"
-    r"|abaixo|at[ée]|between|entre|rang(?:e|es|ed|ing)(?:\s+(?:from|between))?|averag(?:e|es|ing)|m[ée]dia|around|about"
-    r"|approx(?:\.|imately)?|roughly|cerca|typical(?:ly)?|usual(?:ly)?|normal(?:ly)?|regular(?:ly)?|retail(?:s|ing)?"
-    r"|high(?:est)?|unit(?=[\s_-]*price)|per\s+\w+|unit[áa]ri[oa]|wholesale|atacado|as\s+low\s+as"
-    r"|rated|rating|nota)" + _LINK,
-    rf"{_W}(?:payments?|instal?lments?|parcelas?|vezes|pay\s+in\s+\d+|sav(?:e|ings?)|discount|economi\w+|desconto"
-    r"|coupon|cupom|voucher|cash\s*back|gift\s*(?:card|wrap\w*)|fees?|tax(?:es|as?)?|impostos?|deposit|warranty|garantia"
-    r"|insurance|protection\s+plan|used|usad[oa]|refurbished|renewed|recondicionad[oa]|open[\s-]*box|pre[\s-]*owned"
-    r"|second[\s-]*hand|(?<!free\s)(?:shipping|delivery|postage|handling)|(?:frete|entrega|envio)(?!\s+gr[áa]tis))"
-    + _REACH,
-]), re.IGNORECASE)
-_OTHER_AFTER = re.compile(
-    r"\+|(?:[^\S\n]|[*_)-]){0,3}(?:/\s*\d*\s*[A-Za-zÀ-ÿ]|[x×]\s*\d|(?:to|a|at[ée])\s+[A-Z]{0,3}\s?[$€£]?\s?\d"
-    r"|(?:per|each|ea|cada|por\s+(?:m[êe]s|unidade|pe[çc]a|item|par|kg|metro)|a\s+month|ao\s+m[êe]s|monthly"
-    r"|mensa(?:l|is)|off|less|discount|savings|cash\s*back|coupon|cupom|voucher|credit|gift|fee|taxa?|deposit"
-    r"|(?:de|em)\s+(?:desconto|cr[ée]dito|juros)|(?:sem|com)\s+juros"
-    r"|(?:for\s+|de\s+)?(?:(?:standard|express|flat[\s-]*rate)\s+)?(?:shipping|delivery|postage|frete|entrega)"
-    r"|or\s+more|ou\s+mais|and\s+(?:up|above|over)|minimum|m[íi]nimo|out\s+of|stars?|estrelas?|reviews?|ratings?|sold"
-    rf"|vendid[oa]s?|cm|mm|km|lbs?|oz|kg|ml|ft|inch(?:es)?|pounds?|ounces?){_E}(?!\s*:))", re.IGNORECASE)
-# After a currency a short word is an ordinary one ("$24.99 in black"); after a bare number it can be a unit.
-_UNIT = re.compile(r"[^\S\n]*[^\W\d_]{1,3}(?![^\W\d_])")
+def _amount(value: object) -> float | None:
+    """A positive price from a number or a written amount, else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif (isinstance(value, str) and (m := _AMOUNT.fullmatch(value.strip()))
+          and (m.group(2) is None or m.group(2) != m.group(3))):  # 1,299,00 is no amount
+        number = float(re.sub(r"[.,]", "", m.group(1)) + "." + (m.group(4) or "0"))
+    else:
+        return None
+    return number if math.isfinite(number) and number > 0 else None
 
 
-def _same_number(text: str, price: float) -> Iterator[tuple[int, int]]:
-    """(start, end) of every whole number token in `text` with this value."""
-    for found in _NUMBER.finditer(text):
-        parsed = _VALUE.fullmatch(found.group())
-        if parsed is None:  # 24.99.1, 1,24.99: a version, a date or a list, not one number
-            continue
-        whole, decimals = re.sub(r"[.,]", "", parsed.group(1)), parsed.group(2) or ""
-        if abs(float(f"{whole}.{decimals or 0}") - price) < 0.0005:
-            yield found.span()
+def _types(node: dict) -> set[str]:
+    kinds = node.get("@type")
+    return {k.rsplit("/", 1)[-1] for k in (kinds if isinstance(kinds, list) else [kinds]) if isinstance(k, str)}
 
 
-def _sells_at(text: str, price: float, currency: str, *, marked_only: bool) -> bool:
-    """Whether `text` states this as a selling price in this currency.
+def _nodes(value: object) -> list[dict]:
+    return [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, dict)]
 
-    `marked_only`: the currency must be next to the number; the word "price" is not enough.
+
+def _products(data: object) -> list[dict]:
+    """The page's own products: top-level Product nodes, also in @graph and as ProductGroup variants.
+
+    Products nested elsewhere (related or similar items) are other products, so they are left out.
     """
-    found = False
-    other_dollar = currency == "USD" and _OTHER_DOLLAR.search(text) is not None
-    for start, end in _same_number(text, price):
-        before, after = text[max(0, start - 80):start], text[end:end + 80]
-        sign, name = _BEFORE.search(before), _AFTER.match(after)
-        if after.lstrip().startswith("%"):
-            continue
-        if sign is None and name is None and (
-                marked_only or before[-1:].isalnum() or after[:1].isalpha()  # X24.99, 24.99mm
-                or not _PRICE_WORD.search(before) or _UNIT.match(after)):
-            continue
-        near = {re.sub(r"\s", "", mark.group()).upper()
-                for side in (before[-_NEAR:], after[:_NEAR]) for mark in _CURRENCY.finditer(side)}
-        if any(_MARKS.get(mark) != currency for mark in near):
-            continue
-        if other_dollar and not near & _EXPLICIT_USD:
-            continue
-        before = before[:sign.start()] if sign else before
-        after = after[name.end():] if name else after
-        de = _DE.search(before)
-        if _OLD_BEFORE.search(before) or _OLD_AFTER.match(after) or (de and (de.group(1) or _POR.match(after))):
-            return False
-        if not _OTHER_BEFORE.search(before) and not _OTHER_AFTER.match(after):
-            found = True
+    tops = [n for node in _nodes(data) for n in (node, *_nodes(node.get("@graph")))]
+    found = []
+    for node in tops:
+        if "Product" in _types(node):
+            found.append(node)
+        elif "ProductGroup" in _types(node):
+            found += [v for v in _nodes(node.get("hasVariant")) if "Product" in _types(v)]
     return found
+
+
+def _offers(product: dict) -> list[tuple[float, str]]:
+    """(price, currency) of each offer of one product that is for sale new."""
+    found = []
+    pending = _nodes(product.get("offers"))
+    while pending:
+        offer = pending.pop()
+        pending += _nodes(offer.get("offers"))  # an AggregateOffer can list its offers too
+        if any(_NOT_NEW_OR_GONE.search(str(offer.get(k) or "")) for k in ("availability", "itemCondition")):
+            continue
+        currency = offer.get("priceCurrency")
+        amount = _amount(offer.get("price", offer.get("lowPrice")))
+        if amount is None:  # the price can sit in a price specification instead
+            for spec in _nodes(offer.get("priceSpecification")):
+                if not _NOT_THE_PRICE.search(str(spec.get("priceType") or "")) and "Unit" not in "".join(_types(spec)):
+                    amount, currency = _amount(spec.get("price")), spec.get("priceCurrency", currency)
+                    break
+        if amount is not None:
+            found.append((amount, str(currency or "").strip().upper()))
+    return found
+
+
+def page_price(text: str, currency: str) -> tuple[float, str] | str:
+    """(the lowest price in `currency`, the product's name) from a page's own product data, else why not.
+
+    JSON-LD first; the product:price meta tags only when the page has no JSON-LD offer.
+    """
+    offers: list[tuple[float, str]] = []
+    name = ""
+    for block in _LD.findall(text):
+        try:
+            data = json.loads(block.strip(), strict=False)
+        except ValueError:
+            continue
+        for product in _products(data):
+            offers += _offers(product)
+            if not name and isinstance(product.get("name"), str):
+                name = html.unescape(product["name"])
+    if not offers:
+        meta: dict[str, str] = {}
+        for tag in _META.findall(text):
+            attrs = {m.group(1).lower(): html.unescape(next(g for g in m.groups()[1:] if g is not None))
+                     for m in _ATTR.finditer(tag)}
+            meta.setdefault((attrs.get("property") or attrs.get("name") or "").lower(), attrs.get("content", ""))
+        for prefix in ("product:price", "og:price"):
+            amount = _amount(meta.get(f"{prefix}:amount"))
+            if amount is not None:
+                offers.append((amount, meta.get(f"{prefix}:currency", "").strip().upper()))
+        name = name or meta.get("og:title", "")
+    if not offers:
+        return NO_PRICE
+    mine = [amount for amount, cur in offers if cur == currency]
+    return (min(mine), name) if mine else WRONG_CURRENCY
 
 
 # --- the check ---------------------------------------------------------------------------
 
 
-def check_prices(
-    rows: list[PriceRow], country: Country, results: list[ToolResult], today: date
-) -> tuple[list[CompetitorPrice], Counter[str]]:
-    """The prices the web tool results of the same call confirm (at most MAX_PRICES), and why others were not.
+async def read_prices(client: httpx.AsyncClient, rows: list[PageRow], country: Country, searched: str,
+                      today: date) -> tuple[list[CompetitorPrice], Counter[str]]:
+    """The prices the named pages publish (at most MAX_PRICES), and why the other pages gave none.
 
-    `results` must hold only what the tools returned during the call that gave `rows`.
+    `searched` is the text of the same call's search results: a page it does not name is not opened.
     """
     currency = CURRENCIES[country]
-    pages: dict[str, list[tuple[str, str]]] = {}  # address -> (text a tool returned from it, the model's question)
-    refused: set[str] = set()
-    for result in results:
-        key = _key(result.url) if result.url else None
-        if key is None:  # plain search text: nothing in it ties a number to one page
-            continue
-        if result.refused:
-            refused.add(_page(key))
-        else:
-            pages.setdefault(key, []).append((_readable(result.text), result.asked))
-
-    def confirmed(url: str, key: str, price: float) -> bool:
-        marked_only = country == "BR" and not (_host(url) or "").endswith(".br")
-        return any(next(_same_number(asked, price), None) is None
-                   and _sells_at(text, price, currency, marked_only=marked_only) for text, asked in pages[key])
-
-    accepted: dict[str, CompetitorPrice] = {}  # one price per page
+    listed = {key for key in map(_key, _URL.findall(searched)) if key}
+    accepted: list[CompetitorPrice] = []
     rejected: Counter[str] = Counter()
-    for row in rows:
-        price, url = row.price, (row.url or "").strip()
+    opened: set[str] = set()
+    for row in rows[:MAX_PAGES]:
+        if len(accepted) >= MAX_PRICES:
+            break
+        url = (row.url or "").strip()
         key = _key(url)
-        if price is None or not math.isfinite(price) or price <= 0:
-            rejected[NO_VALUE] += 1
-        elif (row.currency or "").strip().upper() != currency:
-            rejected[WRONG_CURRENCY] += 1
-        elif key is None:
+        if key is None:
             rejected[NO_LINK] += 1
         elif _is_copy(url):
             rejected[COPY] += 1
         elif _other_country(url, country):
             rejected[OTHER_COUNTRY] += 1
-        elif _page(key) in refused:
-            rejected[REFUSED] += 1
-        elif key not in pages:
+        elif key not in listed:
             rejected[NO_PAGE] += 1
-        elif not confirmed(url, key, price):
-            rejected[NO_NUMBER] += 1
+        elif _page(key) in opened:
+            rejected[REPEATED] += 1
         else:
-            page = _page(key)
-            title = " ".join((row.title or "").split())[:MAX_TITLE_CHARS]
-            entry = CompetitorPrice(price=price, currency=currency, url=url, title=title, retrieved=today)
-            if page in accepted:
-                rejected[REPEATED] += 1
-                if price < accepted[page].price:
-                    accepted[page] = entry
-            elif len(accepted) < MAX_PRICES:
-                accepted[page] = entry
-    return list(accepted.values()), rejected
+            opened.add(_page(key))
+            try:
+                final, text = await get_page(client, url)
+            except SourceError:
+                rejected[REFUSED] += 1
+                continue
+            if _is_copy(final) or _other_country(final, country):  # a redirect to another country's shop
+                rejected[OTHER_COUNTRY] += 1
+                continue
+            found = page_price(text, currency)
+            if isinstance(found, str):
+                rejected[found] += 1
+                continue
+            price, name = found
+            title = " ".join((name or row.title or "").split())[:MAX_TITLE_CHARS]
+            accepted.append(CompetitorPrice(price=price, currency=currency, url=url, title=title, retrieved=today))
+    return accepted, rejected

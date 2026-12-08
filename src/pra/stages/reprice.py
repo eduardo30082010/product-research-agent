@@ -1,7 +1,7 @@
 """Repricing between research and the critic (spec sections 8 and 14, owner's decision 2026-12-02).
 
-Deep research also reads competitor prices on public pages for an item without one, and keeps only
-those the evidence check accepted (pricecheck.py). Code then decides, without any Claude call:
+For an item without a competitor price, the price check reads the prices shop pages publish in
+their product data (pricecheck.py). Code then decides, without any Claude call:
 
 - Accepted prices from at least MIN_SITES different sites: the median replaces the cost-based
   estimate (3 x cost), the economics and the pre-score are computed again, and the hard filters run

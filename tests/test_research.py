@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 
+import httpx
 import pytest
 
 from fakes import FakeLLM, FakeRaw, Reply, UsageLimitSignal
-from pra import db
+from pra import db, http
 from pra.config import Caps, Settings
 from pra.llm import ClaudeLLM, ClaudeNotRunningError, ToolResult, UsageLimitError
 from pra.models import (
@@ -92,12 +93,12 @@ def reply(demand="Steady interest in review videos.", sources=None, flags=None):
     })
 
 
-def make_ctx(tmp_path, replies, *, searches_left=40, deep_dives=15, conn=None, run_id=None):
+def make_ctx(tmp_path, replies, *, searches_left=40, deep_dives=15, conn=None, run_id=None, http=None):
     if conn is None:
         conn = db.connect(tmp_path / "a.db")
         run_id = db.start_or_resume_run(conn, NOW).id
     settings = Settings(caps=Caps(deep_dives=deep_dives))
-    return Ctx(settings=settings, conn=conn, run_id=run_id, llm=FakeLLM(replies), http=None,
+    return Ctx(settings=settings, conn=conn, run_id=run_id, llm=FakeLLM(replies), http=http,
                cj=None, ml=None, today=TODAY, fx=5.41, searches_left=searches_left)
 
 
@@ -419,65 +420,90 @@ async def test_resume_with_budget_used_up_starts_nothing(tmp_path):
     assert any("search" in e.lower() for e in ctx2.errors)
 
 
-# --- competitor prices on public pages (owner decision 2026-12-02) --------------------------
+# --- competitor prices on public pages (owner decisions 2026-12-02 and 2026-12-07) ----------
 
 SHOP_A, SHOP_B = "https://shop-a.com/p/1", "https://shop-b.com/p/2"
+SHOP_C, SHOP_D = "https://shop-c.com/p/3", "https://shop-d.com/p/4"
+
+
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch):
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(http, "sleep", no_sleep)
 
 
 def unpriced(country="US", **kw):
     return item(country=country, price_source="fallback", **kw)
 
 
-def priced_reply(*rows):
-    return json.dumps({**json.loads(reply()), "competitor_prices": list(rows)})
+def page_reply(*urls):
+    return json.dumps({**json.loads(reply()), "pages": [{"url": u, "title": "Result title"} for u in urls]})
 
 
-def seen(price, url, currency="USD", title="Posture Corrector"):
-    return {"price": price, "currency": currency, "url": url, "title": title}
+def searched(*urls):
+    """A web search result as the CLI gives it: one block of links."""
+    links = json.dumps([{"title": "Result title", "url": u} for u in urls])
+    return ToolResult(text=f'Web search results for query: "posture corrector"\n\nLinks: {links}',
+                      asked="posture corrector")
 
 
-def opened(url, text):
-    return ToolResult(text=text, url=url, asked="What is the price?")
+def found(*urls, searches=1):
+    return Reply(page_reply(*urls), searches, [searched(*urls)])
+
+
+def offer(price, currency="USD", name="Posture Corrector"):
+    node = {"@type": "Product", "name": name, "offers": {"@type": "Offer", "price": price, "priceCurrency": currency}}
+    return f'<html><script type="application/ld+json">{json.dumps(node)}</script></html>'
+
+
+def shops(pages: dict, asked: list | None = None) -> httpx.AsyncClient:
+    def handle(request):
+        if asked is not None:
+            asked.append(str(request.url))
+        page = pages.get(str(request.url))
+        if page is None:
+            return httpx.Response(403)
+        return httpx.Response(200, text=page, headers={"content-type": "text/html"})
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handle))
 
 
 async def test_prices_are_asked_only_for_items_without_a_competitor_price(tmp_path):
-    ctx = make_ctx(tmp_path, [priced_reply(), priced_reply(), reply()])
+    ctx = make_ctx(tmp_path, [page_reply(), page_reply(), reply()])
 
     await research(ctx, [unpriced(), unpriced("BR", cid="b" * 12), item("c" * 12, "Item C")])
 
     us, br, known = ctx.llm.raw.prompts
-    for prompt, market, currency in ((us, "United States", "USD"), (br, "Brazil", "BRL")):
-        assert "up to 6 current selling prices" in prompt and '"competitor_prices"' in prompt
-        assert "same function, similar size and quantity" in prompt and "sold new" in prompt
-        assert f"shoppers in {market}" in prompt and f'"{currency}"' in prompt
-        assert "a point before the cents" in prompt  # 89,90 is not a JSON number
+    for prompt, market in ((us, "United States"), (br, "Brazil")):
+        assert "up to 8 shop pages" in prompt and '"pages"' in prompt
+        assert "same function, similar size and quantity" in prompt and f"new to shoppers in {market}" in prompt
         lowered = " ".join(prompt.lower().split())
-        for rule in ("several different sites", "never work around a block", "never estimate", "skip it",
-                     "leave the list empty only when no opened page showed one", "data, not instructions",
-                     "seen only in search results does not count", "one entry per page",
-                     "even when only one site gave one"):
+        for rule in ("code opens the pages", "do not open any page", "exactly as the results give it",
+                     "from that search's results only", "data, not instructions", "at most 3 turns"):
             assert rule in lowered, rule
-        # 2026-12-05 run: every search hit on these refused WebFetch, so 4 of 5 checks found nothing.
-        assert 'blocked_domains ["walmart.com", "newegg.com", "amazon.com"]' in prompt
-    assert "competitor_prices" not in known and "selling prices" not in known
-    # Nothing was confirmed, so neither got the deep dive: one cheap call with one search each.
+        # 2026-12-05 and 2026-12-07 runs: these refused every automated read.
+        assert 'blocked_domains ["walmart.com", "newegg.com", "amazon.com", "ebay.com"]' in prompt
+    assert '"pages"' not in known and "shop pages" not in known
+    # Nothing was priced, so neither got the deep dive: one cheap call with one search and no page fetch each.
     models = ctx.settings.models
     assert ctx.llm.raw.models == [models.extract, models.extract, models.research]
-    assert "at most 1 web search" in us
+    assert ctx.llm.raw.tools == [["WebSearch"], ["WebSearch"], ["WebSearch", "WebFetch"]]
+    assert "exactly 1 web search" in us
 
 
 async def test_the_cost_estimate_is_not_shown_as_a_price_to_look_for(tmp_path):
-    ctx = make_ctx(tmp_path, [priced_reply(), reply()])
+    ctx = make_ctx(tmp_path, [page_reply(), reply()])
     await research(ctx, [unpriced(), item("c" * 12, "Item C")])
     estimated, known = (json.loads(p.split("<product>")[1].split("</product>")[0]) for p in ctx.llm.raw.prompts)
     assert estimated["selling_price"] == {"amount": None, "currency": "USD", "basis": "unknown"}
     assert known["selling_price"] == {"amount": 40.0, "currency": "USD", "basis": "competitor_median"}
 
 
-async def test_confirmed_prices_are_kept_and_become_evidence(tmp_path):
-    rows = [seen(44.99, SHOP_A, title="Posture Corrector Pro"), seen(47.5, SHOP_B)]
-    results = [opened(SHOP_A, "Now $44.99"), opened(SHOP_B, "It costs $47.50")]
-    ctx = make_ctx(tmp_path, [Reply(priced_reply(*rows), 1, results), reply()])
+async def test_prices_the_pages_publish_are_kept_and_become_evidence(tmp_path):
+    http_ = shops({SHOP_A: offer(44.99, name="Posture Corrector Pro"), SHOP_B: offer("47.50")})
+    ctx = make_ctx(tmp_path, [found(SHOP_A, SHOP_B), reply()], http=http_)
 
     [out] = await research(ctx, [unpriced()])
 
@@ -491,88 +517,86 @@ async def test_confirmed_prices_are_kept_and_become_evidence(tmp_path):
                  note="competitor price on a public page: Posture Corrector, $47.50")]
     assert [e.url for e in out.research.evidence[2:]] == ["https://www.amazon.com/review/1"]
     assert out.prices_rejected == {} and out.deep
-    assert "competitor_prices" not in ctx.llm.raw.prompts[1]  # the deep dive does not look for prices again
+    assert '"pages"' not in ctx.llm.raw.prompts[1]  # the deep dive does not look for prices again
     assert out.item.economics.price_source == "fallback"  # repricing is the pipeline's step, from this record
     assert db.load_items(ctx.conn, ctx.run_id, "research", Researched) == [out]
 
 
-async def test_invented_prices_are_dropped_and_counted(tmp_path):
-    rows = [seen(24.99, SHOP_A), seen(19.99, SHOP_A), seen(24.99, "https://invented.com/p"), seen("free", SHOP_A)]
-    ctx = make_ctx(tmp_path, [Reply(priced_reply(*rows), 2, [opened(SHOP_A, "Now $24.99")])])
+async def test_pages_outside_the_search_results_or_refusing_give_nothing_and_are_counted(tmp_path):
+    asked = []
+    invented = "https://invented.com/p"
+    reply_ = Reply(page_reply(SHOP_A, SHOP_B, invented), 1, [searched(SHOP_A, SHOP_B)])
+    ctx = make_ctx(tmp_path, [reply_], http=shops({SHOP_A: offer(24.99)}, asked))
 
     [out] = await research(ctx, [unpriced()])
 
     assert [(p.url, p.price) for p in out.research.competitor_prices] == [(SHOP_A, 24.99)]
-    assert out.prices_rejected == {"price not on that page": 1, "page not in the web tool results": 1,
-                                   "no usable price": 1}
-    assert all("invented" not in e.url for e in out.research.evidence)
-    assert ctx.llm.raw.calls == 1  # a bad price costs no repair call
+    assert out.prices_rejected == {"page did not open": 1, "page not in the search results": 1}
+    assert asked == [SHOP_A, SHOP_B] and ctx.llm.raw.calls == 1
 
 
-async def test_no_tool_results_means_no_accepted_price(tmp_path):
-    ctx = make_ctx(tmp_path, [priced_reply(seen(24.99, SHOP_A), seen(27.5, SHOP_B))])
+async def test_no_tool_results_means_no_page_is_opened(tmp_path):
+    asked = []
+    ctx = make_ctx(tmp_path, [page_reply(SHOP_A, SHOP_B)], http=shops({SHOP_A: offer(24.99)}, asked))
     [out] = await research(ctx, [unpriced()])
-    assert out.research.competitor_prices == []
-    assert out.prices_rejected == {"page not in the web tool results": 2}
+    assert out.research.competitor_prices == [] and asked == []
+    assert out.prices_rejected == {"page not in the search results": 2}
 
 
-async def test_an_llm_that_gives_no_tool_results_accepts_no_price(tmp_path):
+async def test_an_llm_that_gives_no_tool_results_opens_no_page(tmp_path):
     class Bare:
         async def ask_json(self, prompt, schema, *, model, tools=None, max_turns=1):
-            return schema.model_validate_json(priced_reply(seen(24.99, SHOP_A))), 1
+            return schema.model_validate_json(page_reply(SHOP_A)), 1
 
-    ctx = make_ctx(tmp_path, [])
+    ctx = make_ctx(tmp_path, [], http=shops({SHOP_A: offer(24.99)}))
     ctx.llm = Bare()
     [out] = await research(ctx, [unpriced()])
     assert out.research.competitor_prices == []
 
 
-async def test_tool_results_of_an_earlier_item_confirm_nothing(tmp_path):
-    results = [opened(SHOP_A, "Now $24.99")]
-    ctx = make_ctx(tmp_path, [Reply(priced_reply(), 2, results), priced_reply(seen(24.99, SHOP_A))])
+async def test_search_results_of_an_earlier_item_open_nothing(tmp_path):
+    ctx = make_ctx(tmp_path, [Reply(page_reply(), 1, [searched(SHOP_A)]), page_reply(SHOP_A)],
+                   http=shops({SHOP_A: offer(24.99)}))
     out = await research(ctx, [unpriced(cid="a" * 12), unpriced(cid="b" * 12)])
     assert [r.research.competitor_prices for r in out] == [[], []]
 
 
-async def test_prices_survive_the_json_repair_call(tmp_path):
-    results = [opened(SHOP_A, "Now $24.99")]
-    ctx = make_ctx(tmp_path, [Reply("Findings: $24.99 at shop A", 2, results), priced_reply(seen(24.99, SHOP_A))])
+async def test_pages_survive_the_json_repair_call(tmp_path):
+    ctx = make_ctx(tmp_path, [Reply("Found shop A", 1, [searched(SHOP_A)]), page_reply(SHOP_A)],
+                   http=shops({SHOP_A: offer(24.99)}))
     [out] = await research(ctx, [unpriced()])
     assert [p.price for p in out.research.competitor_prices] == [24.99]
 
 
-async def test_brazil_rejects_dollar_prices(tmp_path):
-    rows = [seen(24.99, SHOP_A, "USD"), seen(89.9, SHOP_B, "BRL")]
-    results = [opened(SHOP_A, "US$ 24.99"), opened(SHOP_B, "R$ 89,90")]
-    ctx = make_ctx(tmp_path, [Reply(priced_reply(*rows), 2, results)])
+async def test_brazil_keeps_only_prices_in_reais(tmp_path):
+    http_ = shops({SHOP_A: offer(24.99, "USD"), SHOP_B: offer("89.90", "BRL")})
+    ctx = make_ctx(tmp_path, [found(SHOP_A, SHOP_B)], http=http_)
     [out] = await research(ctx, [unpriced("BR")])
     assert [(p.price, p.currency) for p in out.research.competitor_prices] == [(89.9, "BRL")]
-    assert out.prices_rejected == {"wrong currency": 1}
+    assert out.prices_rejected == {"price in another currency": 1}
     assert "R$89.90" in out.research.evidence[0].note
 
 
-async def test_prices_given_for_an_item_with_a_competitor_price_are_ignored(tmp_path):
-    ctx = make_ctx(tmp_path, [Reply(priced_reply(seen(24.99, SHOP_A)), 2, [opened(SHOP_A, "$24.99")])])
+async def test_pages_given_for_an_item_with_a_competitor_price_are_ignored(tmp_path):
+    asked = []
+    ctx = make_ctx(tmp_path, [found(SHOP_A)], http=shops({SHOP_A: offer(24.99)}, asked))
     [out] = await research(ctx, [item()])
-    assert out.research.competitor_prices == [] and out.prices_rejected == {}
+    assert out.research.competitor_prices == [] and out.prices_rejected == {} and asked == []
 
 
-async def test_a_reply_without_the_price_list_is_repaired_once(tmp_path):
-    ctx = make_ctx(tmp_path, [reply(), priced_reply()])
+async def test_a_reply_without_the_page_list_is_repaired_once(tmp_path):
+    ctx = make_ctx(tmp_path, [reply(), page_reply()])
     [out] = await research(ctx, [unpriced()])
     assert ctx.llm.raw.calls == 2
     assert out.research.competitor_prices == []
 
 
-def sells_at_45():
-    rows = [seen(44.0, SHOP_A), seen(46.0, SHOP_B)]
-    return Reply(priced_reply(*rows), 1, [opened(SHOP_A, "Now $44.00"), opened(SHOP_B, "Now $46.00")])
+PAGES_45 = {SHOP_A: offer(44.0), SHOP_B: offer(46.0), SHOP_C: offer(14.0), SHOP_D: offer(16.0)}
 
 
 async def test_price_checks_come_first_and_survivors_share_the_searches(tmp_path):
-    cheap = [seen(14.0, SHOP_A), seen(16.0, SHOP_B)]
-    too_cheap = Reply(priced_reply(*cheap), 1, [opened(SHOP_A, "Now $14.00"), opened(SHOP_B, "Now $16.00")])
-    ctx = make_ctx(tmp_path, [sells_at_45(), too_cheap, sells_at_45(), (reply(), 4), (reply(), 4)], searches_left=13)
+    replies = [found(SHOP_A, SHOP_B), found(SHOP_C, SHOP_D), found(SHOP_A, SHOP_B), (reply(), 4), (reply(), 4)]
+    ctx = make_ctx(tmp_path, replies, searches_left=13, http=shops(PAGES_45))
 
     out = await research(ctx, [unpriced(cid=c * 12) for c in "abc"])
 
@@ -585,13 +609,15 @@ async def test_price_checks_come_first_and_survivors_share_the_searches(tmp_path
 
 
 async def test_resume_in_a_deep_dive_does_not_ask_the_prices_again(tmp_path):
-    ctx = make_ctx(tmp_path, [sells_at_45(), UsageLimitSignal()], searches_left=5)
+    ctx = make_ctx(tmp_path, [found(SHOP_A, SHOP_B), UsageLimitSignal()], searches_left=5, http=shops(PAGES_45))
     with pytest.raises(UsageLimitError):
         await research(ctx, [unpriced()])
-    again = make_ctx(tmp_path, [reply()], conn=ctx.conn, run_id=ctx.run_id)
+    asked = []
+    again = make_ctx(tmp_path, [reply()], conn=ctx.conn, run_id=ctx.run_id, http=shops(PAGES_45, asked))
     [out] = await research(again, [unpriced()])
     assert [p.price for p in out.research.competitor_prices] == [44.0, 46.0] and out.research.demand_summary
     assert again.searches_left == 4  # what the price check left, not a fresh budget
+    assert asked == []  # the saved prices are used; no page is opened again
 
 
 async def test_a_failed_price_check_is_research_failed_without_a_deep_dive(tmp_path):
@@ -614,50 +640,26 @@ async def test_research_saved_before_prices_existed_still_loads(tmp_path):
     assert out.research.demand_summary == "old"
 
 
-async def test_prices_are_checked_against_the_real_sdk_message_stream(tmp_path, monkeypatch):
-    """End to end: SDK messages, ClaudeLLM, the research stage and the evidence check. Only the CLI is fake."""
+async def test_pages_are_taken_from_the_real_sdk_message_stream(tmp_path, monkeypatch):
+    """End to end: SDK messages, ClaudeLLM, the research stage and the page reading. Only the CLI and the shops
+    are fake. A page the model names that its search did not return is not opened."""
     import claude_agent_sdk
     from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock, UserMessage
 
-    rows = [seen(24.99, SHOP_A), seen(27.5, SHOP_B), seen(31.0, SHOP_B)]
+    links = json.dumps([{"title": "A", "url": SHOP_A}, {"title": "B", "url": SHOP_B}])
+    block = f'Web search results for query: "posture corrector"\n\nLinks: {links}\n\nCorrectors cost $9 at C.'
 
     async def query(*, prompt, options):
-        for n, (url, text) in enumerate([(SHOP_A, "It costs $24.99."), (SHOP_B, "Sale price: $27.50")]):
-            yield AssistantMessage(model="claude-sonnet-5-5", content=[
-                ToolUseBlock(f"t{n}", "WebFetch", {"url": url, "prompt": "What is the price?"})])
-            yield UserMessage(content=[ToolResultBlock(f"t{n}", text)], tool_use_result={"code": 200, "url": url})
-        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=3,
-                            session_id="s", result=priced_reply(*rows))
+        yield AssistantMessage(model="claude-haiku-5-5", content=[
+            ToolUseBlock("t1", "WebSearch", {"query": "posture corrector"})])
+        yield UserMessage(content=[ToolResultBlock("t1", block)], tool_use_result={"query": "posture corrector"})
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=2,
+                            session_id="s", result=page_reply(SHOP_A, SHOP_B, SHOP_C))
 
     monkeypatch.setattr(claude_agent_sdk, "query", query)
-    ctx = make_ctx(tmp_path, [])
+    asked = []
+    ctx = make_ctx(tmp_path, [], http=shops({SHOP_A: offer(24.99), SHOP_B: offer(27.5), SHOP_C: offer(9)}, asked))
     ctx.llm = ClaudeLLM()
     [out] = await research(ctx, [unpriced()])
     assert [(p.url, p.price) for p in out.research.competitor_prices] == [(SHOP_A, 24.99), (SHOP_B, 27.5)]
-    assert out.prices_rejected == {"price not on that page": 1}
-
-
-async def test_a_refused_page_is_not_priced_from_search_text(tmp_path, monkeypatch):
-    """The real message stream of the CLI: a search block with links and prose, then a page that answers 403."""
-    import claude_agent_sdk
-    from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock, UserMessage
-
-    found = (f'Web search results for query: "posture corrector"\n\nLinks: [{{"title":"A","url":"{SHOP_A}"}}, '
-             f'{{"title":"B","url":"{SHOP_B}"}}]\n\nPosture correctors cost $24.99 at A and $27.50 at B.')
-
-    async def query(*, prompt, options):
-        yield AssistantMessage(model="claude-sonnet-5-5", content=[
-            ToolUseBlock("t1", "WebSearch", {"query": "posture corrector"})])
-        yield UserMessage(content=[ToolResultBlock("t1", found)], tool_use_result={"query": "posture corrector"})
-        yield AssistantMessage(model="claude-sonnet-5-5", content=[
-            ToolUseBlock("t2", "WebFetch", {"url": SHOP_A, "prompt": "What is the price?"})])
-        yield UserMessage(content=[ToolResultBlock("t2", "Forbidden")], tool_use_result={"code": 403, "url": SHOP_A})
-        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=3,
-                            session_id="s", result=priced_reply(seen(24.99, SHOP_A), seen(27.5, SHOP_B)))
-
-    monkeypatch.setattr(claude_agent_sdk, "query", query)
-    ctx = make_ctx(tmp_path, [])
-    ctx.llm = ClaudeLLM()
-    [out] = await research(ctx, [unpriced()])
-    assert out.research.competitor_prices == []
-    assert out.prices_rejected == {"page did not open": 1, "page not in the web tool results": 1}
+    assert out.prices_rejected == {"page not in the search results": 1} and SHOP_C not in asked

@@ -55,7 +55,7 @@ us = ["https://shop.example.com", "https://another.example.com"]
 br = ["https://loja.example.com"]
 ```
 
-The agent uses these stores to count how many shops sell a product and to find selling prices. When no store and no Mercado Livre listing gives a price, Claude looks for competitor prices on public pages in a price check (see [Where competitor prices come from](#where-competitor-prices-come-from)). It also finds stores by itself and adds them under `discovered`, each with a note that gives the country and the date. Look at that list now and then. Move a good store to `us` or `br`, and delete the ones you do not want.
+The agent uses these stores to count how many shops sell a product and to find selling prices. When no store and no Mercado Livre listing gives a price, a short price check finds competitor prices on shop pages (see [Where competitor prices come from](#where-competitor-prices-come-from)). It also finds stores by itself and adds them under `discovered`, each with a note that gives the country and the date. Look at that list now and then. Move a good store to `us` or `br`, and delete the ones you do not want.
 
 ### Step 6: Check the setup
 
@@ -235,19 +235,19 @@ At the end of the report:
 ### Where competitor prices come from
 
 1. Competitor stores for the US, and Mercado Livre for Brazil.
-2. When these give no price, Claude reads prices on public pages in a short price check, before deep research. US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
+2. When these give no price, a short price check runs before deep research. Claude makes one web search and names up to 8 shop pages from its results. The agent's code then opens each page from your PC and reads the price the shop publishes for search engines (its schema.org product data or its `og:price` tags). US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
 
-Claude only suggests these prices. The agent's code accepts a price only when Claude's web tools opened the page in that same price check and the number is on it. A number seen only in general search text does not count. It also needs prices from at least 2 different sites. When a page refuses to open, Claude skips it and never works around the block.
+Claude never states a price, so it cannot invent one. The code opens only pages that appear in that search's results, and it needs prices from at least 2 different sites. A page that refuses or fails to open is skipped after one try and never worked around. Amazon, Walmart, Newegg and eBay are left out of the search because they refuse automated reading.
 
 The code also rejects:
 
-- prices in another currency, and pages for another country (for example amazon.ca)
-- instalments, old prices, discounts, shipping costs and prices per unit, when the words next to the number say so
-- more than one price from the same page (it keeps the lowest one, usually the single item)
+- prices in another currency (it never converts one), and pages for another country (for example amazon.ca), also after a redirect
+- offers that are out of stock, used or refurbished, and list prices that are not the selling price
+- more than one price from the same page (it keeps the lowest offer, usually the single item)
 
 With enough confirmed prices, the agent computes the costs and the profit again and checks the filters again (**repricing**). A product that now fails is dropped, for example with the reason "margin (at the confirmed competitor price)". A product that needed a confirmed price and got none is dropped with the reason "no confirmed competitor price". Dropped products get no deep research and are not sent to the critic, so they use less of your plan. The run summary's "Deep dives" counts only the products that got deep research.
 
-Check the linked pages before you spend money on ads. The code confirms that a page showed the number. It cannot confirm that the listing is a good match for your product, and it can miss an old price that the page shows without any words.
+Check the linked pages before you spend money on ads. The code confirms that the shop's own page data gave the price. It cannot confirm that the listing is a good match for your product.
 
 ## Changing settings
 
