@@ -28,8 +28,8 @@ recorded with `db.mark_stage` when it finishes:
 5. shortlist  items that qualify for a list, or would with a competitor price (provisional: the list
               itself is assigned only after research), the top caps.deep_dives by pre-score.
 6. research   one Sonnet deep dive per item (stages.research saves each one as it returns). For an item
-              without a competitor price it also reads prices on public pages, and code keeps only
-              those the web tool results confirm (pricecheck.py).
+              without a competitor price a cheap search names shop pages first, and code reads the
+              price each page publishes in its product data (pricecheck.py).
 7. critic     repricing first, in code (stages.reprice): prices from at least 2 sites replace the
               cost-based estimate, the hard filters run again, and items that fail or that needed a
               confirmed price are dropped. Then one Opus call for the rest (stages.critic). Repricing

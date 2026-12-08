@@ -120,3 +120,24 @@ async def _request(client: httpx.AsyncClient, method: str, url: str, **kwargs: A
         if attempt < attempts - 1:
             await sleep(_retry_delay(attempt, response))
     raise SourceError(f"{where}: {problem} after {attempts} attempts", status=status, source=host)
+
+PAGE_TIMEOUT = 15.0  # seconds for one shop page
+
+
+async def get_page(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
+    """One GET of a web page, without retries: a shop that refuses is skipped, not asked again.
+
+    Returns (the address after redirects, the page's text). Raises SourceError when the page does not
+    open: no connection, an HTTP error, or an answer that is not a web page.
+    """
+    full = httpx.URL(url)
+    where = f"{full.host}{full.path}"
+    await _wait_turn(client, full.host)
+    try:
+        response = await client.get(url, timeout=PAGE_TIMEOUT)
+    except httpx.HTTPError as e:
+        raise SourceError(f"{where}: {type(e).__name__}", source=full.host) from None
+    status = response.status_code
+    if status >= 400 or "html" not in response.headers.get("content-type", "").lower():
+        raise SourceError(f"{where}: HTTP {status}", status=status, source=full.host)
+    return str(response.url), response.text

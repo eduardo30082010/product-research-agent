@@ -11,7 +11,7 @@ redacted line in ClaudeLLM.errors for the run summary. MAX_NOT_RAN calls in a ro
 Code never started raise ClaudeNotRunningError, so the run stops and resumes later instead of
 finishing with no answers. ClaudeLLM.usage adds up calls and tokens
 per model. ClaudeLLM.last_tool_results holds what the web tools returned during the last ask_json
-call, so code can check what the model says it read (pricecheck.py). It is never saved or logged.
+call, so code opens only pages the model's own search returned (pricecheck.py). It is never saved or logged.
 """
 
 from __future__ import annotations

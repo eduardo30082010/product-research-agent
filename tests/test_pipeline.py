@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pra import db, pipeline
+from pra import db, pipeline, pricecheck
 from pra.config import Caps, ConfigError, Settings
 from pra.http import SourceError
 from pra.llm import ClaudeLLM, PlanAuthError, ToolResult, UsageLimitError
@@ -211,10 +211,12 @@ class FakeClaude:
         product = (facts["name"], facts["country"])
         self.priced.append(product)
         rows = self.prices.get(product, [])
-        self.last_tool_results = [
-            ToolResult(text=row[3] if len(row) > 3 else f"{row[2]} {row[0]:.2f}", url=row[1]) for row in rows]
-        return {"competitor_prices": [{"price": row[0], "url": row[1], "currency": row[2],
-                                       "title": f"{product[0]} listing"} for row in rows]}, 1
+        # Each row is (price, url, currency) or (price, url, currency, the page's whole text).
+        for row in rows:
+            SHOP_PAGES[row[1]] = row[3] if len(row) > 3 else shop_page(f"{product[0]} listing", row[0], row[2])
+        links = json.dumps([{"title": f"{product[0]} listing", "url": row[1]} for row in rows])
+        self.last_tool_results = [ToolResult(text=f"Web search results. Links: {links}")]
+        return {"pages": [{"url": row[1], "title": f"{product[0]} listing"} for row in rows]}, 1
 
     def _CriticReply(self, prompt):
         self.criticised = [(r["name"], r["country"]) for r in block(prompt, "products")]
@@ -392,9 +394,25 @@ def _no_api_key(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
 
+SHOP_PAGES: dict[str, str] = {}  # the shop pages the price check opens, by address
+
+
+def shop_page(name: str, price: float, currency: str) -> str:
+    node = {"@type": "Product", "name": name, "offers": {"@type": "Offer", "price": price, "priceCurrency": currency}}
+    return f'<script type="application/ld+json">{json.dumps(node)}</script>'
+
+
+async def fake_get_page(client, url):
+    if url not in SHOP_PAGES:
+        raise SourceError(f"{url}: HTTP 403", status=403)
+    return url, SHOP_PAGES[url]
+
+
 @pytest.fixture
 def web(monkeypatch):
-    """Fake store catalogs and YouTube for every module that reads them."""
+    """Fake store catalogs, YouTube and shop pages for every module that reads them."""
+    SHOP_PAGES.clear()
+    monkeypatch.setattr(pricecheck, "get_page", fake_get_page)
     fakes = SimpleNamespace(shop=FakeShopify(), yt=FakeYouTube(), collect_shop=FakeShopify(),
                             track_shop=FakeShopify(), track_yt=FakeYouTube())
     monkeypatch.setattr(pipeline, "fetch_catalog", fakes.shop)
@@ -1496,7 +1514,7 @@ async def test_prices_from_one_site_or_invented_prices_confirm_nothing(tmp_path,
     lines = md.splitlines()
     start = lines.index("- Dropped at repricing: 2")
     assert lines[start + 1] == "  - no confirmed competitor price: 2"
-    assert ("- Competitor prices from public pages: 3 accepted, 1 rejected (price not on that page: 1)") in lines
+    assert ("- Competitor prices from public pages: 3 accepted, 1 rejected (no price data on the page: 1)") in lines
     us_proven = md.split("### Proven and rising", 1)[1].split("### Emerging", 1)[0]
     assert "1 researched for this list, all dropped at repricing" in us_proven
     assert "no competitor price was confirmed" in us_proven and "rejected by the critic" not in us_proven
@@ -1522,7 +1540,7 @@ async def test_brazil_item_rejects_dollar_prices(tmp_path, web):
     assert await run_unpriced(tmp_path, llm) == 0
     conn = open_db(tmp_path)
     assert POSTURE_US in picks_by_name(conn) and POSTURE_BR not in picks_by_name(conn)
-    assert "2 rejected (wrong currency: 2)" in report_md(tmp_path)
+    assert "2 rejected (price in another currency: 2)" in report_md(tmp_path)
 
 
 async def test_no_critic_call_when_every_item_was_dropped(tmp_path, web, monkeypatch):

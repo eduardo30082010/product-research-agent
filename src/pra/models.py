@@ -89,8 +89,8 @@ class ScoreBreakdown(BaseModel):
 
 
 class CompetitorPrice(BaseModel):
-    """A selling price deep research read on a public page, accepted by the evidence check in
-    pricecheck.py. In the country's currency."""
+    """A selling price a shop page publishes in its product data, read by code in pricecheck.py.
+    In the country's currency."""
 
     price: float
     currency: Literal["USD", "BRL"]
