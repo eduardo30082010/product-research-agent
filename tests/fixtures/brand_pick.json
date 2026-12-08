@@ -1,0 +1,137 @@
+{
+  "candidate": {
+    "id": "cj-1234",
+    "name": "Under-Desk Cable Management Tray",
+    "category": "home",
+    "keywords": [
+      "cable tray",
+      "under desk",
+      "cable management"
+    ],
+    "sources": [
+      {
+        "url": "https://cjdropshipping.com/product/cable-tray-p-1234.html",
+        "retrieved": "2026-12-07",
+        "provider": "cj",
+        "note": ""
+      },
+      {
+        "url": "https://deskhaven.example.com/products/cable-tray",
+        "retrieved": "2026-12-07",
+        "provider": "shopify",
+        "note": "listed by competitor store deskhaven.example.com"
+      },
+      {
+        "url": "https://www.tidyworks.example.com/products/under-desk-tray",
+        "retrieved": "2026-12-07",
+        "provider": "shopify",
+        "note": "listed by competitor store tidyworks.example.com"
+      },
+      {
+        "url": "https://produto.mercadolivre.com.br/MLB-123-bandeja-cabos",
+        "retrieved": "2026-12-07",
+        "provider": "mercadolivre",
+        "note": "competitor listing used for the selling price: R$ 129,90, 1,240 sold"
+      },
+      {
+        "url": "https://www.youtube.com/results?search_query=cable+tray",
+        "retrieved": "2026-12-07",
+        "provider": "youtube",
+        "note": ""
+      }
+    ]
+  },
+  "country": "US",
+  "list_name": "proven",
+  "offer": {
+    "cj_pid": "1234",
+    "cj_vid": "1234-1",
+    "title": "Cable tray",
+    "cost_usd": 6.5,
+    "weight_kg": 0.6,
+    "stock_by_country": {
+      "US": 800,
+      "CN": 5000
+    },
+    "image_url": "https://cf.cjdropshipping.com/tray.jpg",
+    "url": "https://cjdropshipping.com/product/cable-tray-p-1234.html"
+  },
+  "freight": {
+    "country": "US",
+    "cost_usd": 4.2,
+    "days_max": 8,
+    "ships_from": "US"
+  },
+  "economics": {
+    "country": "US",
+    "currency": "USD",
+    "price": 39.99,
+    "price_source": "competitor_median",
+    "product_cost": 6.5,
+    "shipping": 4.2,
+    "import_tax": 0.0,
+    "icms": 0.0,
+    "payment_fees": 1.6,
+    "returns": 2.0,
+    "landed_cost": 14.3,
+    "contribution": 25.69,
+    "margin": 0.64,
+    "break_even_roas": 1.56
+  },
+  "signals": {
+    "youtube_quarters": [
+      40,
+      35,
+      30,
+      28
+    ],
+    "store_count": 2,
+    "ml_sold": null,
+    "first_seen": null,
+    "providers": [
+      "cj",
+      "youtube",
+      "shopify"
+    ],
+    "history_weeks": null
+  },
+  "research": {
+    "demand_summary": "Steady search interest for desk cable trays over 12 months.",
+    "competition_summary": "",
+    "top_complaints": [
+      "screws strip in particle board",
+      "tray too shallow for power bricks"
+    ],
+    "supplier_notes": "",
+    "supplier_has_reviews": null,
+    "risk_flags": [],
+    "evidence": [],
+    "competitor_prices": [
+      {
+        "price": 42.0,
+        "currency": "USD",
+        "url": "https://cableco.example.com/products/desk-tray",
+        "title": "Desk tray",
+        "retrieved": "2026-12-07"
+      }
+    ]
+  },
+  "score": {
+    "demand": 8.0,
+    "economics": 8.0,
+    "competition": 6.0,
+    "supplier": 7.0,
+    "risk": 8.0,
+    "total": 74.0
+  },
+  "confidence": "medium",
+  "why": "Proven demand and a 64% margin.",
+  "risks": [
+    "Particle-board mounting"
+  ],
+  "ad_test": {
+    "budget": 50.0,
+    "currency": "USD",
+    "pass_rule": "cost per purchase <= 25.69 after 2,000 impressions"
+  }
+}
