@@ -9,6 +9,7 @@ dependencies = [
     "httpx",
     "jinja2",
     "python-dotenv",
+    "playwright>=1.65.3",
 ]
 
 [project.scripts]
@@ -27,6 +28,7 @@ packages = ["src/pra", "src/brand"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = ["browser: needs Playwright's Chromium (uv run playwright install chromium)"]
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
