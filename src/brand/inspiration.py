@@ -24,6 +24,16 @@ PAGES_PER_STORE = 2
 STORE_PROVIDERS = ("shopify", "pricecheck")
 RDAP_TIMEOUT = 20.0
 NO_STORE_NOTE = "No inspiration store could be read; directions will use the brief only."
+# Hosts that give each shop a subdomain: there the shop is the subdomain, and the domain's age says nothing.
+MULTI_TENANT = ("myshopify.com", "mycartpanda.com")
+
+
+def store_site(url: str) -> str | None:
+    """The shop a page belongs to: its registrable host, or its own subdomain on a multi-tenant host."""
+    site = site_of(url)
+    if site in MULTI_TENANT:
+        return httpx.URL(url).host.removeprefix("www.")
+    return site
 
 
 def _count(value: Any) -> int | None:
@@ -87,8 +97,9 @@ async def _store(client: httpx.AsyncClient, site: str, product_url: str) -> Stor
         if url == product_url:
             loaded_product = url
             reviews = review_count(text)
+    age = None if site_of(home_url) in MULTI_TENANT else await domain_created(client, site)
     return StoreSignals(site=site, home_url=home_url, product_url=loaded_product, reviews=reviews,
-                        domain_created=await domain_created(client, site), loaded=loaded)
+                        domain_created=age, loaded=loaded)
 
 
 async def _shoot(store: StoreSignals, out_dir: Path, shooter) -> list[str]:
@@ -112,7 +123,7 @@ async def collect(client: httpx.AsyncClient, brief: Brief, out_dir: Path, *, sho
     out_dir.mkdir(parents=True, exist_ok=True)
     first_page: dict[str, str] = {}
     for page in brief.competitor_pages:
-        site = site_of(page.url) if page.provider in STORE_PROVIDERS else None
+        site = store_site(page.url) if page.provider in STORE_PROVIDERS else None
         if site and site not in first_page and len(first_page) < MAX_STORES:
             first_page[site] = page.url
     stores = rank([await _store(client, site, url) for site, url in first_page.items()])

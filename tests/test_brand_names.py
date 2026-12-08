@@ -18,7 +18,9 @@ def test_domain_label():
 
 @respx.mock
 async def test_domain_free_404_is_free():
-    respx.get("https://rdap.org/domain/nookfold.com").respond(404)
+    respx.get("https://rdap.org/domain/nookfold.com").respond(
+        302, headers={"Location": "https://rdap.verisign.com/com/v1/domain/nookfold.com"})
+    respx.get("https://rdap.verisign.com/com/v1/domain/nookfold.com").respond(404)
     async with http.make_client() as client:
         assert await names.domain_free(client, "nookfold.com") is True
 
@@ -65,3 +67,17 @@ async def test_check_name_combines():
     assert (check.label, check.com, check.com_br, check.similar_to) == ("deskly", False, None, "deskely")
     assert check.checked == date(2026, 12, 8)
     assert len(check.trademarks) == 2
+
+
+@respx.mock
+async def test_check_name_without_ascii_letters_is_unknown():
+    async with http.make_client() as client:  # no route: any request fails the test
+        check = await names.check_name(client, "日本", [], today=date(2026, 12, 8))
+    assert (check.label, check.com, check.com_br) == ("", None, None)
+
+
+@respx.mock
+async def test_domain_free_unknown_tld_is_unknown():
+    respx.get("https://rdap.org/domain/nookfold.zzqqx").respond(404)  # rdap.org has no server for the TLD
+    async with http.make_client() as client:
+        assert await names.domain_free(client, "nookfold.zzqqx") is None

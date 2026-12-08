@@ -97,3 +97,16 @@ def test_status_lists_brands(tmp_path, monkeypatch, capsys):
         cli.main(["status"])
     assert done.value.code == 0
     assert capsys.readouterr().out.strip() == "b1-cable  last stage: inspiration"
+
+
+@respx.mock
+async def test_build_other_country_pick_joins_the_same_brand(tmp_path, brands_dir):
+    _mock_web()
+    conn = db.connect(tmp_path / "pra.db")
+    run = pra_db.start_or_resume_run(conn, datetime(2026, 12, 7, 5, 30))
+    us_id = pra_db.save_pick(conn, run.id, sample_pick())
+    br_id = pra_db.save_pick(conn, run.id, sample_pick().model_copy(update={"country": "BR"}))
+    async with http.make_client() as client:
+        assert await build.build(conn, pick_id=br_id, client=client, shooter=_shooter) == 0
+        assert await build.build(conn, pick_id=us_id, client=client, shooter=_shooter) == 0
+    assert [slug for slug, _ in db.brands(conn)] == [f"b{us_id}-under-desk-cable"]

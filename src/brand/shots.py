@@ -29,7 +29,11 @@ async def screenshot(url: str, out: Path, *, size: tuple[int, int] = DESKTOP, pa
     out.parent.mkdir(parents=True, exist_ok=True)
     timeout_ms = timeout_s * 1000
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        try:
+            browser = await p.chromium.launch()
+        except PlaywrightError as e:
+            raise ShotError(f"the browser did not start ({str(e).splitlines()[0]}); "
+                            "run: uv run playwright install chromium") from None
         try:
             page = await (await browser.new_context(viewport={"width": size[0], "height": size[1]})).new_page()
             try:

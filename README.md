@@ -355,7 +355,7 @@ Commands:
 - `uv run brand status` lists the brands and the last step each one finished.
 - `uv run brand shot <url> <file.png>` saves a screenshot of a page. Add `--mobile` for a phone-sized screen.
 
-What the build writes, in `brands\<slug>\` (the slug is `b<pick id>-` and the product's first words):
+What the build writes, in `brands\<slug>\` (the slug is `b`, the lowest pick id of the product's picks, `-` and the product's first words):
 
 - `brief.json`: the product, its price and delivery time in each country, the top complaints from the research, and the competitor pages.
 - `inspiration\signals.json`: up to 5 competitor stores, best first, with the clues used to rank them: the product page's review count and the domain's age. These are estimates, not proof. A store whose pages did not load is listed last.

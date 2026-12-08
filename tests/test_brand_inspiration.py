@@ -186,3 +186,19 @@ async def test_collect_failed_shot_is_skipped(tmp_path):
         result = await inspiration.collect(client, _brief(["https://calm.com/products/tray"]), tmp_path,
                                            shooter=broken)
     assert result.stores[0].loaded and result.stores[0].shots == []
+
+
+@respx.mock
+async def test_collect_keeps_each_myshopify_store_apart(tmp_path):
+    urls = ["https://alpha.myshopify.com/products/tray", "https://beta.myshopify.com/products/tray"]
+    respx.get(url__regex=r"https://(alpha|beta)\.myshopify\.com/.*").respond(
+        200, html=PAGE, headers={"content-type": "text/html"})
+    rdap = respx.get(url__startswith="https://rdap.org/").respond(
+        200, json={"events": [{"eventAction": "registration", "eventDate": "2006-01-01T00:00:00Z"}]})
+    calls = []
+    async with http.make_client() as client:
+        result = await inspiration.collect(client, _brief(urls), tmp_path, shooter=_shooter(calls))
+    assert sorted(s.site for s in result.stores) == ["alpha.myshopify.com", "beta.myshopify.com"]
+    assert all(s.domain_created is None for s in result.stores)  # myshopify.com's age says nothing
+    assert rdap.call_count == 0
+    assert len({name for _, name, _ in calls}) == len(calls)

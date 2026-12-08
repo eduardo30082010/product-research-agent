@@ -36,7 +36,8 @@ async def build(conn: sqlite3.Connection, *, pick_id: int | None = None, pick_fi
     if not group:
         print(f'pick {pick_id} not found. Run "uv run brand picks" to see the picks.')
         return 1
-    slug = slug_for(group[0][0], group[0][1].candidate.name)
+    # The lowest id of the group, so either country's pick finds the same brand.
+    slug = slug_for(min(pid for pid, _ in group), group[0][1].candidate.name)
     folder = BRANDS_DIR / slug
     brief = db.load_stage(conn, slug, "gather", Brief)
     if brief is None:

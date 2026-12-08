@@ -29,12 +29,17 @@ def domain_label(name: str) -> str:
 
 
 async def domain_free(client: httpx.AsyncClient, domain: str) -> bool | None:
-    """True when RDAP does not know the domain (HTTP 404), False when it does (200), else None."""
+    """True when the domain's registry answers 404, False when RDAP knows it (200), else None.
+
+    A 404 from rdap.org itself means it has no registry server for the TLD: unknown, not free.
+    """
     try:
         response = await client.get(f"https://rdap.org/domain/{domain}", timeout=RDAP_TIMEOUT)
     except httpx.HTTPError:
         return None
-    return {404: True, 200: False}.get(response.status_code)
+    if response.status_code == 404:
+        return True if response.url.host != "rdap.org" else None
+    return False if response.status_code == 200 else None
 
 
 def _other_label(other: str) -> str:
@@ -62,8 +67,9 @@ def trademark_checks(name: str) -> list[TrademarkCheck]:
 
 async def check_name(client: httpx.AsyncClient, name: str, store_names: list[str], *, today: date) -> NameCheck:
     label = domain_label(name)
+    # A name with no ASCII letter or digit has no domain to ask about.
     return NameCheck(name=name, label=label,
-                     com=await domain_free(client, f"{label}.com"),
-                     com_br=await domain_free(client, f"{label}.com.br"),
+                     com=await domain_free(client, f"{label}.com") if label else None,
+                     com_br=await domain_free(client, f"{label}.com.br") if label else None,
                      similar_to=too_similar(name, store_names),
                      trademarks=trademark_checks(name), checked=today)
