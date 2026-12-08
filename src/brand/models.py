@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel
@@ -43,3 +44,22 @@ class Brief(BaseModel):
     top_complaints: list[str]
     risk_flags: list[str]
     competitor_pages: list[CompetitorPage]
+
+
+class StoreSignals(BaseModel):
+    """Free clues to how well a competitor store does. Estimates, not proof; None means unknown."""
+
+    site: str
+    home_url: str
+    product_url: str | None
+    reviews: int | None
+    domain_created: date | None
+    loaded: bool
+    shots: list[str] = []
+
+
+class Inspiration(BaseModel):
+    """The competitor stores the directions learn from, best first."""
+
+    stores: list[StoreSignals]
+    note: str = ""

@@ -175,7 +175,18 @@ def _nodes(value: object) -> list[dict]:
     return [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, dict)]
 
 
-def _products(data: object) -> list[dict]:
+def ld_blocks(text: str) -> list[object]:
+    """The parsed JSON of every application/ld+json block of a page; a block that does not parse is skipped."""
+    blocks: list[object] = []
+    for block in _LD.findall(text):
+        try:
+            blocks.append(json.loads(block.strip(), strict=False))
+        except ValueError:
+            continue
+    return blocks
+
+
+def ld_products(data: object) -> list[dict]:
     """The page's own products: top-level Product nodes, also in @graph and as ProductGroup variants.
 
     Products nested elsewhere (related or similar items) are other products, so they are left out.
@@ -218,12 +229,8 @@ def page_price(text: str, currency: str) -> tuple[float, str] | str:
     """
     offers: list[tuple[float, str]] = []
     name = ""
-    for block in _LD.findall(text):
-        try:
-            data = json.loads(block.strip(), strict=False)
-        except ValueError:
-            continue
-        for product in _products(data):
+    for data in ld_blocks(text):
+        for product in ld_products(data):
             offers += _offers(product)
             if not name and isinstance(product.get("name"), str):
                 name = html.unescape(product["name"])
