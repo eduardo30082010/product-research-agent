@@ -99,3 +99,16 @@ keyless call.
   your-gym-my-gym.myshopify.com, knutsoninnovation.myshopify.com, cyberguys.com, myproessentials.com;
   BR terracasadecor.com.br, decorpremiumbr.com, fc52c5-4.myshopify.com, lemarmagazine.com.br, tryex.com.br,
   pistaecampo.com.br, dailysetup.com.br, lojafluxotech.com.br.
+
+## Brand agent spike A (2026-12-08): a design session on the Pro plan
+
+Script: `scripts/spike_brand_session.py --variant P`. Agent SDK 0.2.189, model `claude-sonnet-5-5`, signed in with the Pro plan, `ANTHROPIC_API_KEY` not set.
+
+Variant P: the `logo-design` skill copied into the session folder's `.claude/skills`, `setting_sources=["project"]`, `skills=["logo-design"]`, `cwd` the session folder, `allowed_tools` Read, Write, Edit, Glob, Grep, Bash, `permission_mode="acceptEdits"`, `include_hook_events=True`.
+
+- Result: **pass.** The session called `Skill` with `logo-design`, wrote `logo.svg` (a valid SVG wordmark built from shapes, no font) and a 16 px icon variant, ran `uv run brand shot` on it 4 times, read the screenshots and corrected the logo. No prompt waited for input. No hook event arrived, so none of the user's hooks (caveman, ponytail, claude-mem) ran in the session.
+- Time: 86 seconds, 11 tool calls.
+- Usage: 18 input, 8,270 output (4,573 of them thinking), 365,457 cache read, 58,825 cache write tokens. The share of the 5-hour limit was not reported.
+- Variant U (user skills) was not needed. It would also load the user's hooks.
+
+Verdict: **sessions work.** Phase 2 keeps approach C. Brand sessions copy the skills they need into the brand folder's `.claude/skills` and use `setting_sources=["project"]`, so the user's own hooks and settings stay out of them.
