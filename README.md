@@ -337,6 +337,32 @@ A start that does nothing ends with 0 when today's run finished, with 78 or 1 wh
 - **"uv was not found".** Install uv (setup step 1), open a new PowerShell window, and run `scripts\register_task.ps1` again.
 - **You moved the project folder or reinstalled uv.** Run `scripts\register_task.ps1` again.
 
+## Brand agent (phase 1)
+
+The brand agent builds a brand and a Shopify store around a pick you approve. Its design is in `docs/superpowers/specs/2026-12-07-brand-builder-agent-design.md`. Phase 1 does the first two steps: it gathers the pick's facts, then finds the competitor stores that sell the product, ranks them, and takes screenshots of them. Names, logos and the store come in phase 2.
+
+Once, install the browser the agent uses for screenshots:
+
+```powershell
+uv run playwright install chromium
+```
+
+Commands:
+
+- `uv run brand picks` lists the latest picks with their ids. A pick appears after a research run selects it.
+- `uv run brand build <pick id>` builds the brand around that pick. If the same product was also picked for the other country in the same run, both countries are included. Running the command again continues from the last finished step, without fetching the pages again.
+- `uv run brand build --pick-file <file.json>` does the same from a pick saved as JSON. Use it to try the agent before any real pick exists, for example with `testsixturesrand_pick.json`.
+- `uv run brand status` lists the brands and the last step each one finished.
+- `uv run brand shot <url> <file.png>` saves a screenshot of a page. Add `--mobile` for a phone-sized screen.
+
+What the build writes, in `brands\<slug>\` (the slug is `b<pick id>-` and the product's first words):
+
+- `brief.json`: the product, its price and delivery time in each country, the top complaints from the research, and the competitor pages.
+- `inspiration\signals.json`: up to 5 competitor stores, best first, with the clues used to rank them: the product page's review count and the domain's age. These are estimates, not proof. A store whose pages did not load is listed last.
+- `inspiration\*.png`: the home page and product page of each store that loaded, on a desktop screen and on a phone screen.
+
+Mercado Livre listings are not used as inspiration, because they show Mercado Livre's design, not the seller's brand.
+
 ## Claude plan usage
 
 Runs use your Claude Pro plan's usage: the same 5-hour limit and weekly limit as your own Claude chats. There is no API bill. If a run reaches a limit, it pauses with exit code 75 and goes on later. To see how much a run uses, type `/usage` in Claude Code before and after a run. If one run uses too much of your weekly limit, lower `deep_dives` and `web_searches` under `[caps]` in `config/settings.toml`.

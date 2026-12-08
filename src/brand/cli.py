@@ -47,10 +47,38 @@ def _shot(url: str, out: str, mobile: bool, password_env: str | None) -> int:
     return 0
 
 
+def _build(pick_id: int | None, pick_file: str | None) -> int:
+    from brand.build import build
+
+    conn = db.connect(DB_PATH)
+    try:
+        return asyncio.run(build(conn, pick_id=pick_id, pick_file=Path(pick_file) if pick_file else None))
+    finally:
+        conn.close()
+
+
+def _status() -> int:
+    conn = db.connect(DB_PATH)
+    try:
+        rows = db.brands(conn)
+    finally:
+        conn.close()
+    if not rows:
+        print('No brands yet. Start one with "uv run brand build <pick id>".')
+    for slug, stage in rows:
+        print(f"{slug}  last stage: {stage or 'none'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="brand")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("picks", help="list the latest picks with their ids")
+    build = sub.add_parser("build", help="build a brand around a pick (see brand picks)")
+    which = build.add_mutually_exclusive_group(required=True)
+    which.add_argument("pick_id", nargs="?", type=int, help="the pick's id from brand picks")
+    which.add_argument("--pick-file", metavar="PATH", help="a pick saved as JSON, instead of a pick id")
+    sub.add_parser("status", help="list brands and the stage each one reached")
     shot = sub.add_parser("shot", help="save a screenshot of a page")
     shot.add_argument("url")
     shot.add_argument("out", help="the PNG file to write")
@@ -60,5 +88,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.command == "picks":
         sys.exit(_picks())
+    if args.command == "build":
+        sys.exit(_build(args.pick_id, args.pick_file))
+    if args.command == "status":
+        sys.exit(_status())
     if args.command == "shot":
         sys.exit(_shot(args.url, args.out, args.mobile, args.password_env))

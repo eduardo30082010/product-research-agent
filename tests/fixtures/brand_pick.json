@@ -16,16 +16,16 @@
         "note": ""
       },
       {
-        "url": "https://deskhaven.example.com/products/cable-tray",
+        "url": "https://deskhaven.com/products/cable-tray",
         "retrieved": "2026-12-07",
         "provider": "shopify",
-        "note": "listed by competitor store deskhaven.example.com"
+        "note": "listed by competitor store deskhaven.com"
       },
       {
-        "url": "https://www.tidyworks.example.com/products/under-desk-tray",
+        "url": "https://www.tidyworks.com/products/under-desk-tray",
         "retrieved": "2026-12-07",
         "provider": "shopify",
-        "note": "listed by competitor store tidyworks.example.com"
+        "note": "listed by competitor store tidyworks.com"
       },
       {
         "url": "https://produto.mercadolivre.com.br/MLB-123-bandeja-cabos",
@@ -110,7 +110,7 @@
       {
         "price": 42.0,
         "currency": "USD",
-        "url": "https://cableco.example.com/products/desk-tray",
+        "url": "https://cableco.com/products/desk-tray",
         "title": "Desk tray",
         "retrieved": "2026-12-07"
       }
