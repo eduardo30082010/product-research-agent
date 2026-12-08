@@ -63,3 +63,21 @@ class Inspiration(BaseModel):
 
     stores: list[StoreSignals]
     note: str = ""
+
+
+class TrademarkCheck(BaseModel):
+    office: Literal["USPTO", "INPI"]
+    status: Literal["clear", "conflict", "unknown"]
+    url: str
+
+
+class NameCheck(BaseModel):
+    """What the free checks say about one brand name. None means unknown, never free."""
+
+    name: str
+    label: str
+    com: bool | None
+    com_br: bool | None
+    similar_to: str | None
+    trademarks: list[TrademarkCheck]
+    checked: date
