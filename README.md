@@ -339,7 +339,7 @@ A start that does nothing ends with 0 when today's run finished, with 78 or 1 wh
 
 ## Brand agent (phase 1)
 
-The brand agent builds a brand and a Shopify store around a pick you approve. Its design is in `docs/superpowers/specs/2026-12-07-brand-builder-agent-design.md`. Phase 1 does the first two steps: it gathers the pick's facts, then finds the competitor stores that sell the product, ranks them, and takes screenshots of them. Names, logos and the store come in phase 2.
+The brand agent builds a brand and a Shopify store around a pick you approve. Its design is the brand builder design document in `docs/superpowers/specs`. Phase 1 does the first two steps: it gathers the pick's facts, then finds the competitor stores that sell the product, ranks them, and takes screenshots of them. Names, logos and the store come in phase 2.
 
 Once, install the browser the agent uses for screenshots:
 
