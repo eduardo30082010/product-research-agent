@@ -112,3 +112,24 @@ Variant P: the `logo-design` skill copied into the session folder's `.claude/ski
 - Variant U (user skills) was not needed. It would also load the user's hooks.
 
 Verdict: **sessions work.** Phase 2 keeps approach C. Brand sessions copy the skills they need into the brand folder's `.claude/skills` and use `setting_sources=["project"]`, so the user's own hooks and settings stay out of them.
+
+## Brand agent spike C (2026-12-08): free web checks
+
+Script: `scripts/spike_brand_web.py`.
+
+**RDAP (item 5): works, free, no key.** `https://rdap.org/domain/<domain>` redirects to the registry's own server. For `.com` that is `rdap.verisign.com`, for `.com.br` it is `rdap.registro.br`.
+- Registered domains answer 200 with an `events[]` entry `eventAction == "registration"`: google.com 1997-09-15, globo.com.br 1996-10-25.
+- Free domains (two random 14-letter labels) answer 404.
+- So 404 means free, 200 means taken, and anything else means unknown.
+
+**Trademarks (item 6): no free search that code may call, in either country.** Both offices give the owner a search link only.
+- USPTO: the TSDR API looks up a known serial number, not a name, and needs a registered key. The Open Data Portal is free, but the search found no trademark name search in it. Name search exists only on the website: https://tmsearch.uspto.gov/
+- INPI: no public API. Name search exists only on the pePI website: https://busca.inpi.gov.br/pePI/jsp/marcas/Pesquisa_classe_basica.jsp
+- Third-party APIs (Apify, Infosimples) scrape these sites and charge, so they break the free-data rule and are not used.
+- Trademark status stays "unknown" with the office's search link, and the owner checks the chosen name by hand.
+
+**Shop pages and 429 (item 7)**, tested on the 3 stores in `config/competitor_stores.toml`:
+- Home page: loads with `httpx` (`pra.http.get_page`) and with Playwright on all 3.
+- `/products.json?limit=250`: HTTP 429 on all 3.
+- So the browser is not needed to get pages. Catalog size from `/products.json` cannot be read from this PC, and asking for it spends a request per store for nothing.
+- Product pages were not tested: getting their URLs needs `/products.json`, which answers 429.
