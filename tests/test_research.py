@@ -11,6 +11,7 @@ import pytest
 from fakes import FakeLLM, FakeRaw, Reply, UsageLimitSignal
 from pra import db, http
 from pra.config import Caps, Settings
+from pra.http import SourceError
 from pra.llm import ClaudeLLM, ClaudeNotRunningError, ToolResult, UsageLimitError
 from pra.models import (
     Candidate,
@@ -24,6 +25,7 @@ from pra.models import (
     SupplierOffer,
 )
 from pra.stages import Ctx
+from pra.sources.ebay import Listing
 from pra.stages.research import Researched, research
 
 TODAY = date(2026, 11, 29)
@@ -663,3 +665,53 @@ async def test_pages_are_taken_from_the_real_sdk_message_stream(tmp_path, monkey
     [out] = await research(ctx, [unpriced()])
     assert [(p.url, p.price) for p in out.research.competitor_prices] == [(SHOP_A, 24.99), (SHOP_B, 27.5)]
     assert out.prices_rejected == {"page not in the search results": 1} and SHOP_C not in asked
+
+
+# --- eBay first for US items (owner decision 2026-12-09) ------------------------------------
+
+
+class FakeEbayClient:
+    def __init__(self, listings=(), error=None):
+        self.listings, self.error, self.queries = list(listings), error, []
+
+    async def search(self, query):
+        self.queries.append(query)
+        if self.error:
+            raise self.error
+        return self.listings
+
+
+def sold(seller, price, title="Posture Corrector Adjustable Back Brace"):
+    return Listing(title=title, price=price, url=f"https://www.ebay.com/itm/{seller}{price}", seller=seller)
+
+
+async def test_two_ebay_sellers_price_a_us_item_without_a_claude_call(tmp_path):
+    ctx = make_ctx(tmp_path, [reply()])
+    ctx.ebay = FakeEbayClient([sold("anna", 44.0), sold("anna", 39.0), sold("bob", 46.0),
+                               sold("cy", 9.0, "2 Pack Posture Corrector"), sold("di", 5.0, "Phone case"),
+                               sold("ed", 7.0, "Replacement strap for posture corrector")])
+
+    [out] = await research(ctx, [unpriced()])
+
+    assert ctx.ebay.queries == ["Posture Corrector"]
+    assert [(p.price, p.seller) for p in out.research.competitor_prices] == [(44.0, "anna"), (46.0, "bob")]
+    assert out.research.evidence[0].provider == "ebay"
+    assert out.research.evidence[0].note == ("competitor price on eBay (seller anna): "
+                                             "Posture Corrector Adjustable Back Brace, $44.00")
+    assert ctx.llm.raw.models == [ctx.settings.models.research]  # only the deep dive: no price check call
+
+
+async def test_one_ebay_seller_adds_to_the_shop_pages(tmp_path):
+    ctx = make_ctx(tmp_path, [found(SHOP_A), reply()], http=shops({SHOP_A: offer(48.0)}))
+    ctx.ebay = FakeEbayClient([sold("anna", 44.0)])
+    [out] = await research(ctx, [unpriced()])
+    assert [(p.price, p.seller) for p in out.research.competitor_prices] == [(44.0, "anna"), (48.0, "")]
+    assert out.deep  # two sites: anna on eBay and shop A
+
+
+async def test_ebay_is_not_asked_for_brazil_and_its_failure_is_noted(tmp_path):
+    ctx = make_ctx(tmp_path, [page_reply(), page_reply()])
+    ctx.ebay = FakeEbayClient(error=SourceError("eBay search: api.ebay.com/buy: HTTP 500 after 4 attempts"))
+    await research(ctx, [unpriced("BR"), unpriced(cid="b" * 12)])
+    assert ctx.ebay.queries == ["Posture Corrector"]  # the US item only
+    assert ctx.llm.raw.calls == 2 and any(e.startswith("ebay: eBay search") for e in ctx.errors)

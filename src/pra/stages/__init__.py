@@ -27,3 +27,4 @@ class Ctx:
     searches_left: int = 40
     youtube_left: int = 24
     errors: list[str] = field(default_factory=list)
+    ebay: Any = None  # pra.sources.ebay.EbayClient; None without eBay keys

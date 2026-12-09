@@ -17,8 +17,9 @@ Items without a competitor price (economics.price_source "fallback") get a price
 check first (owner's decision, 2026-12-02): one cheap Haiku call with one web
 search names shop pages, and code opens them from this PC and reads the price each
 page publishes in its product data (pricecheck.py, 2026-12-07: shops refuse Claude's
-page fetcher). Each price becomes evidence, and the pages that gave none are counted
-in the saved record. An item that stages/reprice.py
+page fetcher). For a US item, eBay's Browse API is asked first (2026-12-09): with
+listings from at least 2 sellers no Claude call is made. Each price becomes evidence,
+and the pages that gave none are counted in the saved record. An item that stages/reprice.py
 would drop at those prices gets no deep dive, so the Sonnet calls and the rest of
 the web searches go to items that can make money.
 """
@@ -26,15 +27,18 @@ the web searches go to items that can make money.
 from __future__ import annotations
 
 import json
+import re
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
 from pra import db
+from pra.http import SourceError
 from pra.llm import ClaudeNotRunningError, UsageLimitError
-from pra.models import Evidence, Research, ShortlistItem
-from pra.pricecheck import MAX_PAGES, PageRow, read_prices
+from pra.models import CompetitorPrice, Evidence, Research, ShortlistItem
+from pra.pricecheck import MAX_PAGES, MAX_PRICES, MAX_TITLE_CHARS, PageRow, read_prices
 from pra.stages.report import money
+from pra.stages.track import lists_product
 
 STAGE = "research"
 PRICES = "prices"  # each price check, saved as it returns
@@ -246,7 +250,49 @@ async def _ask(ctx, it: ShortlistItem, prompt: str, schema: type[BaseModel], mod
     return reply
 
 
+# shortcut: title words for packs, lots and parts; a listing that hides its pack size still counts.
+_NOT_ONE_ITEM = re.compile(
+    r"\b(?:\d+\s*-?\s*(?:pack|pk|pcs|pieces|count|ct)\b|lots?\s+of|bundle|wholesale|set\s+of\s+\d|replacement"
+    r"|for\s+parts|parts\s+only)", re.IGNORECASE)
+
+
+async def _ebay_prices(ctx, it: ShortlistItem) -> list[CompetitorPrice]:
+    """US only: one price per eBay seller, its best-matching listing whose title names the product."""
+    if it.country != "US" or ctx.ebay is None:
+        return []
+    try:
+        listings = await ctx.ebay.search(it.candidate.name)
+    except SourceError as e:
+        ctx.errors.append(f"ebay: {e}")
+        return []
+    prices: list[CompetitorPrice] = []
+    for x in listings:
+        if len(prices) >= MAX_PRICES:
+            break
+        if x.seller in {p.seller for p in prices} or _NOT_ONE_ITEM.search(x.title) \
+                or not lists_product(it.candidate, x.title):
+            continue
+        prices.append(CompetitorPrice(price=x.price, currency="USD", url=x.url, title=x.title[:MAX_TITLE_CHARS],
+                                      retrieved=ctx.today, seller=x.seller))
+    return prices
+
+
+def _priced(ctx, it: ShortlistItem, prices: list[CompetitorPrice], rejected: dict[str, int]) -> Researched:
+    evidence = [Evidence(url=p.url, retrieved=p.retrieved, provider="ebay" if p.seller else "web",
+                         note=(f"competitor price on eBay (seller {p.seller}): " if p.seller
+                               else "competitor price on a public page: ")
+                              + f"{p.title or 'no title'}, {money(p.price, p.currency)}")
+                for p in prices]
+    return Researched(item=it, research=Research(evidence=evidence, competitor_prices=prices),
+                      searches_left=ctx.searches_left, prices_rejected=rejected, deep=False)
+
+
 async def _check_price(ctx, it: ShortlistItem) -> Researched:
+    from pra.stages.reprice import MIN_SITES  # it imports this module
+
+    ebay = await _ebay_prices(ctx, it)
+    if len(ebay) >= MIN_SITES:  # enough eBay sellers: no Claude call and no web search
+        return _priced(ctx, it, ebay, {})
     prompt = PRICE_PROMPT.format(
         market=MARKETS[it.country],
         max_pages=MAX_PAGES,
@@ -263,13 +309,8 @@ async def _check_price(ctx, it: ShortlistItem) -> Researched:
     # Only pages in this item's own search results are opened.
     results = getattr(ctx.llm, "last_tool_results", None)
     searched = "\n".join(f"{r.url or ''}\n{r.text}" for r in (results if isinstance(results, list) else []))
-    prices, rejected = await read_prices(ctx.http, reply.pages or [], it.country, searched, ctx.today)
-    evidence = [Evidence(url=p.url, retrieved=p.retrieved, provider="web",
-                         note=f"competitor price on a public page: {p.title or 'no title'}, "
-                              f"{money(p.price, p.currency)}")
-                for p in prices]
-    return Researched(item=it, research=Research(evidence=evidence, competitor_prices=prices),
-                      searches_left=ctx.searches_left, prices_rejected=dict(rejected), deep=False)
+    pages, rejected = await read_prices(ctx.http, reply.pages or [], it.country, searched, ctx.today)
+    return _priced(ctx, it, (ebay + pages)[:MAX_PRICES], dict(rejected))
 
 
 async def _research_one(ctx, it: ShortlistItem, share: int, prices: Research) -> Research:
