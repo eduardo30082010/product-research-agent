@@ -8,7 +8,7 @@ from dotenv import dotenv_values
 from pra import cli, ml_auth
 
 NAMES = ("CJ_API_KEY", "YOUTUBE_API_KEY", "ML_CLIENT_ID", "ML_CLIENT_SECRET", "ML_REDIRECT_URI", "ML_REFRESH_TOKEN",
-         "PRA_N8N_WEBHOOK_URL", "PRA_N8N_SECRET")
+         "EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET", "PRA_N8N_WEBHOOK_URL", "PRA_N8N_SECRET")
 EXAMPLE = """# Copy to .env and fill in. Never commit .env.
 # Do NOT set ANTHROPIC_API_KEY: the agent uses your Claude Pro sign-in.
 CJ_API_KEY=
@@ -18,6 +18,8 @@ ML_CLIENT_SECRET=
 # Must equal the redirect URI registered for your Mercado Livre app.
 ML_REDIRECT_URI=https://localhost/
 ML_REFRESH_TOKEN=
+EBAY_CLIENT_ID=
+EBAY_CLIENT_SECRET=
 PRA_N8N_WEBHOOK_URL=
 PRA_N8N_SECRET=
 """
@@ -25,7 +27,8 @@ VALUES = {
     "CJ_API_KEY": "cjValue0001", "YOUTUBE_API_KEY": "ytValue0002", "ML_CLIENT_ID": "mlIdValue0003",
     "ML_CLIENT_SECRET": "mlSecretValue0004", "ML_REDIRECT_URI": "https://example.test/cb0005",
     "ML_REFRESH_TOKEN": "TG-refreshValue0006", "PRA_N8N_WEBHOOK_URL": "http://localhost:5678/webhook/t0008",
-    "PRA_N8N_SECRET": "n8nSecretValue0009",
+    "PRA_N8N_SECRET": "n8nSecretValue0009", "EBAY_CLIENT_ID": "ebayIdValue0010",
+    "EBAY_CLIENT_SECRET": "ebaySecretValue0011",
 }
 ANTHROPIC_VALUE = "sk-ant-fixtureValue0007"
 

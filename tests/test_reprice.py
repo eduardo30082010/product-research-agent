@@ -128,3 +128,15 @@ def test_failed_research_is_left_to_the_critic_stage():
 def test_repricing_twice_gives_the_same_result():
     items = [researched((45.0, shop(1)), (50.0, shop(2))), researched(), researched(signals=EMERGING)]
     assert reprice(ctx(), items) == reprice(ctx(), items)
+
+
+def test_two_ebay_sellers_are_two_sites_and_one_seller_twice_is_one():
+    item = "https://www.ebay.com/itm/"
+    r = researched((45.0, item + "1"), (49.0, item + "2"))
+    prices = r.research.competitor_prices
+    r.research.competitor_prices = [prices[0].model_copy(update={"seller": "anna"}),
+                                    prices[1].model_copy(update={"seller": "anna"})]
+    assert reprice(ctx(), [r])[0].dropped == NO_CONFIRMED_PRICE
+    r.research.competitor_prices[1] = prices[1].model_copy(update={"seller": "bob"})
+    [out] = reprice(ctx(), [r])
+    assert out.dropped is None and out.researched.item.economics.price == 47.0

@@ -111,6 +111,7 @@ from pra.models import (
 )
 from pra.scoring import assign_list, breakdown, confidence, economics_score, prescore
 from pra.sources.cj import CJClient, product_id
+from pra.sources.ebay import EbayClient
 from pra.sources.fx import ptax_usd_brl
 from pra.sources.mercadolivre import MLClient
 from pra.sources.shopify import fetch_catalog
@@ -1426,11 +1427,12 @@ async def _main(settings: Settings, cj_key: str) -> int:
 
 
 def _context_factory(settings: Settings, client: Any, cj_key: str):
-    """Builds the real Ctx for a run. Mercado Livre and YouTube are optional."""
+    """Builds the real Ctx for a run. Mercado Livre, eBay and YouTube are optional."""
     data_dir = DB_PATH.parent
     youtube_key = _env("YOUTUBE_API_KEY") or None
     ml_id, ml_secret, ml_refresh = _env("ML_CLIENT_ID"), _env("ML_CLIENT_SECRET"), _env("ML_REFRESH_TOKEN")
     ml_token = data_dir / "ml_token.json"
+    ebay_id, ebay_secret = _env("EBAY_CLIENT_ID"), _env("EBAY_CLIENT_SECRET")
     th = settings.thresholds
 
     async def make(conn: sqlite3.Connection, run: db.Run) -> Ctx:
@@ -1445,7 +1447,8 @@ def _context_factory(settings: Settings, client: Any, cj_key: str):
         return Ctx(settings=settings, conn=conn, run_id=run.id, llm=ClaudeLLM(), http=client, cj=cj, ml=ml,
                    today=run.started_at.date(), fx=fx, youtube_key=youtube_key,
                    stores=load_stores(STORES_PATH, errors), searches_left=settings.caps.web_searches,
-                   youtube_left=settings.caps.youtube_products, errors=errors)
+                   youtube_left=settings.caps.youtube_products, errors=errors,
+                   ebay=EbayClient(client, ebay_id, ebay_secret) if ebay_id and ebay_secret else None)
 
     return make
 

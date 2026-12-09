@@ -3,7 +3,7 @@
 For an item without a competitor price, the price check reads the prices shop pages publish in
 their product data (pricecheck.py). Code then decides, without any Claude call:
 
-- Accepted prices from at least MIN_SITES different sites: the median replaces the cost-based
+- Accepted prices from at least MIN_SITES different sites (each eBay seller counts as one): the median replaces the cost-based
   estimate (3 x cost), the economics and the pre-score are computed again, and the hard filters run
   again. An item that now fails is dropped with that reason.
 - Fewer sites: the item keeps its estimate, which is allowed only in Emerging. An item that was
@@ -45,7 +45,7 @@ def _reprice_one(ctx: Ctx, r: Researched) -> Repriced:
     if it.economics.price_source != "fallback" or FAILED_FLAG in r.research.risk_flags:
         return Repriced(r)
     prices = [p for p in r.research.competitor_prices if p.currency == it.economics.currency]
-    if len({site_of(p.url) for p in prices} - {None}) < MIN_SITES:
+    if len({(site_of(p.url), p.seller) for p in prices if site_of(p.url)}) < MIN_SITES:
         listed = assign_list(it.signals, ctx.today, price_source="fallback")
         return Repriced(r, dropped=None if listed else NO_CONFIRMED_PRICE)
     econ = compute_economics(it.offer, it.freight, it.country, [p.price for p in prices], ctx.fx, ctx.settings.costs)

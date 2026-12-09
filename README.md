@@ -180,7 +180,18 @@ It improves the Brazil signals. The agent runs without it.
 
 If the DevCenter shows a request form instead of letting you create an app, skip Mercado Livre. The agent runs without it.
 
-### 4. Telegram report (optional)
+### 4. eBay (optional)
+
+It gives US competitor prices from eBay's official Browse API, free, with no Claude usage. eBay has no Brazil marketplace, so it is for US products only.
+
+1. Go to https://developer.ebay.com, sign in with an eBay account and register as a developer. Approval can take up to one business day.
+2. Open **Application Keys**, create an application and generate the **Production** keyset (Sandbox has only test listings).
+3. eBay keeps a Production keyset off until you answer its account-deletion notice. The agent stores no eBay user data: in **Alerts & Notifications**, choose the exemption.
+4. Copy the App ID (Client ID) into `EBAY_CLIENT_ID` and the Cert ID (Client Secret) into `EBAY_CLIENT_SECRET` in `.env`. No eBay sign-in in the browser is needed.
+
+To turn it off, leave both values empty.
+
+### 5. Telegram report (optional)
 
 When a run finishes, n8n can send you a Telegram message with a short summary and the report attached. It also sends an alert when a run stopped with exit code 78 or 1 and needs you. A paused run (exit code 75) sends nothing, because it is tried again by itself. This uses no Claude usage. If n8n is off, the run still ends normally and the log says "Telegram report not sent".
 
@@ -235,9 +246,10 @@ At the end of the report:
 ### Where competitor prices come from
 
 1. Competitor stores for the US, and Mercado Livre for Brazil.
-2. When these give no price, a short price check runs before deep research. Claude makes one web search and names up to 8 shop pages from its results. The agent's code then opens each page from your PC and reads the price the shop publishes for search engines (its schema.org product data or its `og:price` tags). US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
+2. For a US product, eBay (when its keys are set): new, fixed-price listings whose title names the product, one price per seller, leaving out packs, lots and replacement parts. With listings from at least 2 sellers, no Claude call is made.
+3. When these give no price, a short price check runs before deep research. Claude makes one web search and names up to 8 shop pages from its results. The agent's code then opens each page from your PC and reads the price the shop publishes for search engines (its schema.org product data or its `og:price` tags). US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
 
-Claude never states a price, so it cannot invent one. The code opens only pages that appear in that search's results, and it needs prices from at least 2 different sites. A page that refuses or fails to open is skipped after one try and never worked around. Amazon, Walmart, Newegg and eBay are left out of the search because they refuse automated reading.
+Claude never states a price, so it cannot invent one. The code opens only pages that appear in that search's results, and it needs prices from at least 2 different sites (each eBay seller counts as one site). A page that refuses or fails to open is skipped after one try and never worked around. Amazon, Walmart, Newegg and eBay are left out of the search because they refuse automated reading.
 
 The code also rejects:
 
