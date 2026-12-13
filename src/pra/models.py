@@ -97,7 +97,7 @@ class CompetitorPrice(BaseModel):
     url: str
     title: str = ""
     retrieved: date
-    seller: str = ""  # the eBay seller; empty for a shop's own page
+    seller: str = ""  # the eBay seller's number within one product (1, 2 ...), never the username; empty for a shop's own page
 
 
 class Research(BaseModel):

@@ -246,7 +246,7 @@ At the end of the report:
 ### Where competitor prices come from
 
 1. Competitor stores for the US, and Mercado Livre for Brazil.
-2. For a US product, eBay (when its keys are set): new, fixed-price listings whose title names the product, one price per seller, leaving out packs, lots and replacement parts. With listings from at least 2 sellers, no Claude call is made.
+2. For a US product, eBay (when its keys are set): new, fixed-price listings whose title names the product, one price per seller, leaving out packs, lots and replacement parts. With listings from at least 2 sellers, no Claude call is made. Seller usernames are never saved: the report and the database number the sellers within each product (seller 1, seller 2).
 3. When these give no price, a short price check runs before deep research. Claude makes one web search and names up to 8 shop pages from its results. The agent's code then opens each page from your PC and reads the price the shop publishes for search engines (its schema.org product data or its `og:price` tags). US prices are in USD and Brazil prices are in BRL. The report then says "median of N competitor prices found on public pages" and lists each page with its price and the date it was read.
 
 Claude never states a price, so it cannot invent one. The code opens only pages that appear in that search's results, and it needs prices from at least 2 different sites (each eBay seller counts as one site). A page that refuses or fails to open is skipped after one try and never worked around. Amazon, Walmart, Newegg and eBay are left out of the search because they refuse automated reading.
