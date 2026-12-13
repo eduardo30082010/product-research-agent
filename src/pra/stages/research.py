@@ -266,14 +266,15 @@ async def _ebay_prices(ctx, it: ShortlistItem) -> list[CompetitorPrice]:
         ctx.errors.append(f"ebay: {e}")
         return []
     prices: list[CompetitorPrice] = []
+    seen: set[str] = set()  # usernames stay in memory: eBay data-deletion exemption, nothing of a user is saved
     for x in listings:
         if len(prices) >= MAX_PRICES:
             break
-        if x.seller in {p.seller for p in prices} or _NOT_ONE_ITEM.search(x.title) \
-                or not lists_product(it.candidate, x.title):
+        if x.seller in seen or _NOT_ONE_ITEM.search(x.title) or not lists_product(it.candidate, x.title):
             continue
+        seen.add(x.seller)
         prices.append(CompetitorPrice(price=x.price, currency="USD", url=x.url, title=x.title[:MAX_TITLE_CHARS],
-                                      retrieved=ctx.today, seller=x.seller))
+                                      retrieved=ctx.today, seller=str(len(prices) + 1)))
     return prices
 
 

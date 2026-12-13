@@ -682,7 +682,8 @@ class FakeEbayClient:
 
 
 def sold(seller, price, title="Posture Corrector Adjustable Back Brace"):
-    return Listing(title=title, price=price, url=f"https://www.ebay.com/itm/{seller}{price}", seller=seller)
+    return Listing(title=title, price=price, url=f"https://www.ebay.com/itm/{seller.encode().hex()}{price}",
+                   seller=seller)  # the link holds an item id, not the seller, as real eBay links do
 
 
 async def test_two_ebay_sellers_price_a_us_item_without_a_claude_call(tmp_path):
@@ -694,10 +695,11 @@ async def test_two_ebay_sellers_price_a_us_item_without_a_claude_call(tmp_path):
     [out] = await research(ctx, [unpriced()])
 
     assert ctx.ebay.queries == ["Posture Corrector"]
-    assert [(p.price, p.seller) for p in out.research.competitor_prices] == [(44.0, "anna"), (46.0, "bob")]
+    assert [(p.price, p.seller) for p in out.research.competitor_prices] == [(44.0, "1"), (46.0, "2")]
     assert out.research.evidence[0].provider == "ebay"
-    assert out.research.evidence[0].note == ("competitor price on eBay (seller anna): "
+    assert out.research.evidence[0].note == ("competitor price on eBay (seller 1): "
                                              "Posture Corrector Adjustable Back Brace, $44.00")
+    assert "anna" not in out.model_dump_json() and "bob" not in out.model_dump_json()  # no eBay username is saved
     assert ctx.llm.raw.models == [ctx.settings.models.research]  # only the deep dive: no price check call
 
 
@@ -705,7 +707,7 @@ async def test_one_ebay_seller_adds_to_the_shop_pages(tmp_path):
     ctx = make_ctx(tmp_path, [found(SHOP_A), reply()], http=shops({SHOP_A: offer(48.0)}))
     ctx.ebay = FakeEbayClient([sold("anna", 44.0)])
     [out] = await research(ctx, [unpriced()])
-    assert [(p.price, p.seller) for p in out.research.competitor_prices] == [(44.0, "anna"), (48.0, "")]
+    assert [(p.price, p.seller) for p in out.research.competitor_prices] == [(44.0, "1"), (48.0, "")]
     assert out.deep  # two sites: anna on eBay and shop A
 
 
