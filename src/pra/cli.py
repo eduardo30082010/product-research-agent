@@ -1,5 +1,6 @@
 """Command line: `pra spike` checks the plan setup, `pra run` runs the pipeline,
-`pra ml-auth` connects Mercado Livre once, and `pra check-keys` shows which keys are set."""
+`pra deep [pick_id]` lists the recent picks or researches one closer, `pra ml-auth` connects
+Mercado Livre once, and `pra check-keys` shows which keys are set."""
 
 from __future__ import annotations
 
@@ -124,6 +125,8 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("spike", help="check models and web search on the Claude plan")
     sub.add_parser("run", help="run the research pipeline")
+    deep = sub.add_parser("deep", help="list the recent picks, or research one pick's sellers and prices")
+    deep.add_argument("pick_id", nargs="?", type=int, help="the number shown as (pick N) in the report")
     auth = sub.add_parser("ml-auth", help="connect Mercado Livre once, through your browser")
     auth.add_argument("--no-pkce", action="store_true", help=ml_auth.NO_PKCE_HELP)
     sub.add_parser("check-keys", help="show which keys in .env are set, without their values")
@@ -135,6 +138,10 @@ def main(argv: list[str] | None = None) -> None:
             from pra.pipeline import main_run
 
             sys.exit(main_run())
+        if args.command == "deep":
+            from pra.deep import main_deep
+
+            sys.exit(main_deep(args.pick_id))
         if args.command == "ml-auth":
             sys.exit(ml_auth.main(["--no-pkce"] if args.no_pkce else []))
         if args.command == "check-keys":

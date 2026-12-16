@@ -1,5 +1,5 @@
-# Shopify competitor stores, one URL per line in each list.
-us = []
+# Shopify competitor stores, one URL per line in each list. US stores are found by the agent itself
+# (the `discovered` list below); add a Brazilian store you know to `br`.
 # Verified 2026-12-02 with the agent's own reader: prices in BRL, catalog loads.
 br = [
   "https://www.casaquetem.com.br",  # home

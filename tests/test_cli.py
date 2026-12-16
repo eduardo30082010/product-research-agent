@@ -216,3 +216,51 @@ def test_cli_help_lists_every_command(capsys):
         cli.main(["--help"])
     out = capsys.readouterr().out
     assert all(command in out for command in ("spike", "run", "ml-auth", "check-keys"))
+
+
+@pytest.fixture
+def deep_env(tmp_path, monkeypatch):
+    from datetime import date, datetime, timedelta
+
+    from pra import db, pipeline
+    from test_report import pick
+
+    monkeypatch.setattr(pipeline, "ENV_PATH", tmp_path / "missing.env")
+    monkeypatch.setattr(pipeline, "DB_PATH", tmp_path / "pra.db")
+    monkeypatch.setattr(pipeline, "REPORTS_DIR", tmp_path / "reports")
+    conn = db.connect(tmp_path / "pra.db")
+    ids = []
+    for back, name in ((2, "Foam Roller"), (1, "Posture Corrector")):
+        run = db.start_or_resume_run(conn, datetime.combine(date.today() - timedelta(days=back), datetime.min.time()))
+        ids.append(db.save_pick(conn, run.id, pick(name)))
+        db.finish_run(conn, run.id, "done")
+    conn.close()
+    return ids
+
+
+def test_deep_lists_recent_picks(deep_env, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["deep"])
+    out = capsys.readouterr().out
+    assert e.value.code == 0
+    assert out.index("Posture Corrector") < out.index("Foam Roller")  # newest first
+    assert all(str(i) in out for i in deep_env) and "US" in out
+
+
+def test_deep_unknown_id_exits_2(deep_env, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["deep", "999"])
+    assert e.value.code == 2 and "999" in capsys.readouterr().out
+
+
+def test_deep_usage_limit_exits_75(deep_env, monkeypatch, capsys):
+    from pra import deep
+    from pra.llm import UsageLimitError
+
+    async def limited(*args, **kwargs):
+        raise UsageLimitError("limit reached")
+
+    monkeypatch.setattr(deep, "deep_research", limited)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["deep", str(deep_env[0])])
+    assert e.value.code == 75 and "usage limit" in capsys.readouterr().out.lower()

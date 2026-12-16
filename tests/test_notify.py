@@ -181,3 +181,22 @@ def test_summary_stays_under_the_telegram_limit():
     many = "".join(f"#### {i}. {'Long product name ' * 20}{i}\n\n" for i in range(1, 60))
     md = REPORT_MD.replace("#### 1. Posture Corrector", many)
     assert len(notify.summary(md)) <= notify.MAX_TEXT
+
+
+def test_summary_keeps_pick_id():
+    text = notify.summary(REPORT_MD.replace("#### 1. Posture Corrector", "#### 1. Posture Corrector (pick 42)"))
+    assert "Proven and rising: 2 (Posture Corrector (pick 42), Exercise Rings)" in text
+
+
+def test_notify_sends_given_html(tmp_path):
+    _report(tmp_path, "2026-12-05")
+    deep = tmp_path / "deep"
+    deep.mkdir()
+    (deep / "x.html").write_bytes(b"<html>deep</html>")
+    (deep / "x.md").write_text("# Deep research: Foam Roller (pick 7)\n", encoding="utf-8")
+    seen, transport = _recorder()
+    notify.notify(0, "deep", tmp_path, url=URL, secret=SECRET, transport=transport, html=deep / "x.html",
+                  summarize=lambda md: "SUMMARY " + md.splitlines()[0])
+    body = _fields(seen[0])
+    assert "<html>deep</html>" in body and "<html>report</html>" not in body
+    assert "SUMMARY # Deep research: Foam Roller (pick 7)" in body

@@ -37,8 +37,9 @@ recorded with `db.mark_stage` when it finishes:
 8. track      kept items become picks (score, confidence, ad test), the top caps.picks_per_list per
               list and country, with Opus prose; then past picks are re-checked (stages.track).
               Tracking runs before the report because the report shows past picks.
-9. report     HTML and Markdown report with the run summary; then db.save_pick for each pick, so
-              the picks table holds only picks a report has shown.
+9. report     db.save_pick for each pick, then the HTML and Markdown report with the run summary
+              (each pick heading shows its id); a failed report removes the picks again, so the
+              picks table holds only picks a report has shown.
 
 A resumed run (db.start_or_resume_run, within 3 days) loads the saved output of every stage up to
 and including runs.stage_done instead of running it again. Partial work also survives inside two
@@ -631,11 +632,16 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
     if not finished("report"):
         _flush_errors(ctx, "report")
         summary = _summary(ctx, _Outputs(candidates, screened, scored, shortlist, repriced, judged, picks))
-        html, _ = report_stage.render(picks, summary, history, out_dir, ctx.today, ctx.settings)
-        # Stored once a report shows them, so a run that never reports leaves no picks to track;
-        # save_pick is an upsert, so a resumed run that repeats this stores each pick once.
-        for pick in picks:
-            db.save_pick(conn, rid, pick)
+        # Stored right before the report, which shows each pick's id (for `pra deep`), and removed
+        # again if the report fails, so only picks a report has shown are tracked. save_pick is an
+        # upsert, so a resumed run that repeats this stores each pick once.
+        ids = {(pick.candidate.id, pick.country): db.save_pick(conn, rid, pick) for pick in picks}
+        try:
+            html, _ = report_stage.render(picks, summary, history, out_dir, ctx.today, ctx.settings, pick_ids=ids)
+        except BaseException:
+            with conn:
+                conn.execute("DELETE FROM picks WHERE run_id = ?", (rid,))
+            raise
         _finish_stage(ctx, "report")
     return html
 
