@@ -717,3 +717,23 @@ async def test_ebay_is_not_asked_for_brazil_and_its_failure_is_noted(tmp_path):
     await research(ctx, [unpriced("BR"), unpriced(cid="b" * 12)])
     assert ctx.ebay.queries == ["Posture Corrector"]  # the US item only
     assert ctx.llm.raw.calls == 2 and any(e.startswith("ebay: eBay search") for e in ctx.errors)
+
+
+async def test_shop_prices_wider(tmp_path):
+    from pra.stages.research import shop_prices
+
+    http_ = shops({SHOP_A: offer(44.99), SHOP_B: offer("47.50")})
+    ctx = make_ctx(tmp_path, [found(SHOP_A, SHOP_B, searches=3)], http=http_, searches_left=3)
+
+    prices, rejected = await shop_prices(ctx, unpriced(), searches=3, max_pages=20, max_prices=20)
+
+    assert [p.price for p in prices] == [44.99, 47.5] and rejected == {}
+    prompt = ctx.llm.raw.prompts[0]
+    assert "Use exactly 3 web searches" in prompt and "Name up to 20 shop pages" in prompt
+    assert ctx.searches_left == 0
+
+
+async def test_daily_price_prompt_still_asks_one_search(tmp_path):
+    ctx = make_ctx(tmp_path, [found(SHOP_A), reply()], http=shops({SHOP_A: offer(44.99)}))
+    await research(ctx, [unpriced()])
+    assert "Use exactly 1 web search," in ctx.llm.raw.prompts[0] and "Name up to 8 shop pages" in ctx.llm.raw.prompts[0]

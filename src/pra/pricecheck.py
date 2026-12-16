@@ -248,8 +248,9 @@ def page_price(text: str, currency: str) -> tuple[float, str] | str:
 
 
 async def read_prices(client: httpx.AsyncClient, rows: list[PageRow], country: Country, searched: str,
-                      today: date) -> tuple[list[CompetitorPrice], Counter[str]]:
-    """The prices the named pages publish (at most MAX_PRICES), and why the other pages gave none.
+                      today: date, *, max_pages: int = MAX_PAGES,
+                      max_prices: int = MAX_PRICES) -> tuple[list[CompetitorPrice], Counter[str]]:
+    """The prices the named pages publish (at most max_prices of max_pages), and why the other pages gave none.
 
     `searched` is the text of the same call's search results: a page it does not name is not opened.
     """
@@ -258,8 +259,8 @@ async def read_prices(client: httpx.AsyncClient, rows: list[PageRow], country: C
     accepted: list[CompetitorPrice] = []
     rejected: Counter[str] = Counter()
     opened: set[str] = set()
-    for row in rows[:MAX_PAGES]:
-        if len(accepted) >= MAX_PRICES:
+    for row in rows[:max_pages]:
+        if len(accepted) >= max_prices:
             break
         url = (row.url or "").strip()
         key = _key(url)

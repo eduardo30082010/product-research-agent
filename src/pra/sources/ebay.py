@@ -6,6 +6,8 @@
 - GET buy/browse/v1/item_summary/search?q=&limit=&filter= on marketplace EBAY_US:
   {itemSummaries: [{title, price: {value, currency}, itemWebUrl, seller: {username}}]}, best match first.
   The filter asks for new, fixed-price listings that ship to the US, priced in USD.
+- GET buy/browse/v1/item/{itemId} (pra deep): {estimatedAvailabilities: [{estimatedSoldQuantity}],
+  itemCreationDate, price}. The sold count covers the listing's whole life (checked live 2026-12-15).
 
 eBay has no Brazil marketplace, so this is for US items only. Error text never carries a token or secret.
 """
@@ -14,6 +16,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
+from urllib.parse import quote
 
 import httpx
 
@@ -32,6 +36,16 @@ class Listing:
     price: float
     url: str
     seller: str
+    item_id: str = ""
+
+
+@dataclass(frozen=True)
+class ItemSales:
+    """One listing's sales: sold over its whole life, the day it was listed, its price. None: not given."""
+
+    sold: int | None
+    created: date | None
+    price: float | None
 
 
 class EbayClient:
@@ -53,24 +67,39 @@ class EbayClient:
             self._token = token
         return self._token
 
-    async def search(self, query: str) -> list[Listing]:
-        """New, fixed-price US listings for `query`, best match first. Raises SourceError when eBay fails."""
-        params = {"q": query, "limit": LIMIT, "filter": FILTER}
+    async def _get(self, path: str, what: str, params: dict | None = None) -> object:
         for fresh in (False, True):
             headers = {"Authorization": f"Bearer {await self._bearer(fresh)}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
             try:
-                body = await http.get_json(self.client, BASE + "buy/browse/v1/item_summary/search",
-                                           params=params, headers=headers)
-                break
+                return await http.get_json(self.client, BASE + path, params=params, headers=headers)
             except http.SourceError as e:
                 if e.status != 401 or fresh:  # an expired token gets one new one
-                    raise http.SourceError(f"eBay search: {e}", status=e.status, source=SOURCE) from None
+                    raise http.SourceError(f"eBay {what}: {e}", status=e.status, source=SOURCE) from None
+
+    async def search(self, query: str, limit: int = LIMIT) -> list[Listing]:
+        """New, fixed-price US listings for `query`, best match first. Raises SourceError when eBay fails."""
+        body = await self._get("buy/browse/v1/item_summary/search", "search",
+                               {"q": query, "limit": limit, "filter": FILTER})
         found = []
         for item in (body.get("itemSummaries") if isinstance(body, dict) else None) or []:
             listing = _listing(item)
             if listing is not None:
                 found.append(listing)
         return found
+
+    async def item(self, item_id: str) -> ItemSales:
+        """One listing's sales and price. Raises SourceError when eBay fails."""
+        body = await self._get(f"buy/browse/v1/item/{quote(item_id, safe='')}", "item")
+        body = body if isinstance(body, dict) else {}
+        counts = [a.get("estimatedSoldQuantity") for a in body.get("estimatedAvailabilities") or []
+                  if isinstance(a, dict)]
+        counts = [n for n in counts if isinstance(n, int) and not isinstance(n, bool)]
+        created = body.get("itemCreationDate")
+        try:
+            day = date.fromisoformat(created[:10]) if isinstance(created, str) else None
+        except ValueError:
+            day = None
+        return ItemSales(sum(counts) if counts else None, day, _usd(body.get("price")))
 
 
 _NUMBER = re.compile(r"\d+(?:\.\d{1,2})?")
@@ -80,12 +109,22 @@ def _listing(item: object) -> Listing | None:
     """One search result, or None when it lacks a title, a link, a seller or a positive USD price."""
     if not isinstance(item, dict):
         return None
-    price = item.get("price") if isinstance(item.get("price"), dict) else {}
     seller = item.get("seller") if isinstance(item.get("seller"), dict) else {}
-    value, title, url, name = price.get("value"), item.get("title"), item.get("itemWebUrl"), seller.get("username")
-    if price.get("currency") != "USD" or not isinstance(value, str) or not _NUMBER.fullmatch(value.strip()):
+    title, url, name = item.get("title"), item.get("itemWebUrl"), seller.get("username")
+    amount = _usd(item.get("price"))
+    if amount is None:
         return None
     if not all(isinstance(x, str) and x.strip() for x in (title, url, name)) or not url.startswith("https://"):
         return None
+    item_id = item.get("itemId") if isinstance(item.get("itemId"), str) else ""
+    return Listing(title=" ".join(title.split()), price=amount, url=url, seller=name.strip(), item_id=item_id)
+
+
+def _usd(price: object) -> float | None:
+    """A positive USD amount from {value, currency}, else None."""
+    price = price if isinstance(price, dict) else {}
+    value = price.get("value")
+    if price.get("currency") != "USD" or not isinstance(value, str) or not _NUMBER.fullmatch(value.strip()):
+        return None
     amount = float(value)
-    return Listing(title=" ".join(title.split()), price=amount, url=url, seller=name.strip()) if amount > 0 else None
+    return amount if amount > 0 else None

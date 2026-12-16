@@ -560,3 +560,11 @@ def test_heading_levels_never_skip(tmp_path):
     assert levels and levels[0] == 1
     for before, after in zip(levels, levels[1:]):
         assert after <= before + 1, f"heading jumps from h{before} to h{after}: {levels}"
+
+
+def test_pick_heading_shows_id(tmp_path):
+    p = pick()
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S, pick_ids={(p.candidate.id, p.country): 42}))
+    assert "#### 1. Posture Corrector (pick 42)" in md and "1. Posture Corrector (pick 42)</h4>" in html
+    html, md = read_both(render([p], SUMMARY, [], tmp_path, TODAY, S))
+    assert "(pick" not in md and "(pick" not in html
