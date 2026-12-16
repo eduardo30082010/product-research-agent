@@ -264,3 +264,35 @@ def test_deep_usage_limit_exits_75(deep_env, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["deep", str(deep_env[0])])
     assert e.value.code == 75 and "usage limit" in capsys.readouterr().out.lower()
+
+
+def test_deep_broken_settings_is_one_line(deep_env, tmp_path, monkeypatch, capsys):
+    from pra import pipeline
+
+    bad = tmp_path / "settings.toml"
+    bad.write_text("[thresholds\n", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "SETTINGS_PATH", bad)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["deep", str(deep_env[0])])
+    out = capsys.readouterr()
+    assert e.value.code == 78
+    assert "settings" in out.out and "Traceback" not in out.out + out.err
+
+
+def test_deep_skips_an_unreadable_saved_pick(deep_env, tmp_path, capsys):
+    import sqlite3
+
+    from pra import pipeline
+
+    conn = sqlite3.connect(pipeline.DB_PATH)
+    with conn:
+        conn.execute("UPDATE picks SET json = '{}' WHERE id = ?", (deep_env[0],))
+    conn.close()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["deep"])
+    out = capsys.readouterr().out
+    assert e.value.code == 0 and "Posture Corrector" in out
+    assert "1 saved pick could not be read" in out
+    with pytest.raises(SystemExit) as e:
+        cli.main(["deep", str(deep_env[0])])
+    assert e.value.code == 2 and "cannot be read" in capsys.readouterr().out

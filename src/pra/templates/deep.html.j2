@@ -76,9 +76,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 <p>The shop search failed; see the errors below.</p>
 {% elif shops %}
 <table>
-  <tr><th>Shop page</th><th class="num">Price</th></tr>
+  <tr><th>Shop</th><th>Page</th><th class="num">Price</th></tr>
   {% for p in shops %}
-  <tr><td>{% if p.href %}<a href="{{ p.href }}" rel="noopener noreferrer">{{ p.title }}</a>{% else %}{{ p.title }}{% endif %}</td><td class="num">{{ p.price }}</td></tr>
+  <tr><td>{{ p.site }}</td><td>{% if p.href %}<a href="{{ p.href }}" rel="noopener noreferrer">{{ p.title }}</a>{% else %}{{ p.title }}{% endif %}</td><td class="num">{{ p.price }}</td></tr>
   {% endfor %}
 </table>
 {% else %}

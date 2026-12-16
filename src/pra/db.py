@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from pra.models import Pick, Signals, StoredPick
 
@@ -338,14 +338,21 @@ def pick_by_id(conn: sqlite3.Connection, pick_id: int) -> tuple[int, StoredPick]
     return run_id, StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on), pick=Pick.model_validate_json(text))
 
 
-def picks_since(conn: sqlite3.Connection, since: date) -> list[StoredPick]:
-    """Picks saved on or after `since`, newest first."""
+def picks_since(conn: sqlite3.Connection, since: date) -> tuple[list[StoredPick], int]:
+    """Picks saved on or after `since`, newest first, and how many rows could not be read
+    (saved by an older version whose pick no longer matches the model)."""
     rows = conn.execute(
         "SELECT id, saved_on, json FROM picks WHERE saved_on >= ? ORDER BY saved_on DESC, id DESC",
         (since.isoformat(),),
     ).fetchall()
-    return [StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on), pick=Pick.model_validate_json(text))
-            for pick_id, saved_on, text in rows]
+    picks, unreadable = [], 0
+    for pick_id, saved_on, text in rows:
+        try:
+            picks.append(StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on),
+                                    pick=Pick.model_validate_json(text)))
+        except ValidationError:
+            unreadable += 1
+    return picks, unreadable
 
 
 def save_snapshot(conn: sqlite3.Connection, pick_id: int, age_weeks: int, signals: Signals) -> None:

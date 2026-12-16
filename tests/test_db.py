@@ -339,7 +339,7 @@ def test_picks_since(tmp_path):
         r = start_or_resume_run(c, datetime.combine(today - timedelta(days=back), T0.time()))
         ids[back] = save_pick(c, r.id, pick(f"c{back}"))
         finish_run(c, r.id, "done")
-    assert [sp.id for sp in picks_since(c, today - timedelta(days=14))] == [ids[1], ids[3]]
+    assert [sp.id for sp in picks_since(c, today - timedelta(days=14))[0]] == [ids[1], ids[3]]
 
 
 def test_snapshot_roundtrip_and_overwrite(tmp_path):

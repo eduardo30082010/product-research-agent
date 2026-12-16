@@ -179,3 +179,10 @@ async def test_wider_search_gets_more_turns(tmp_path):
     ctx = make_ctx(tmp_path, replies=[found(SHOP_A, searches=3)], http=shops({SHOP_A: offer(46.0)}))
     await deep_research(ctx, stored(), tmp_path / "reports")
     assert "You have at most 5 turns" in ctx.llm.raw.prompts[0]
+
+
+async def test_shop_table_names_the_site(tmp_path):
+    ctx = make_ctx(tmp_path, replies=[found(SHOP_A, searches=3)], http=shops({SHOP_A: offer(46.0)}))
+    html, md = await deep_research(ctx, stored(), tmp_path / "reports")
+    assert "| shop-a.com |" in md.read_text(encoding="utf-8")
+    assert "<td>shop-a.com</td>" in html.read_text(encoding="utf-8")

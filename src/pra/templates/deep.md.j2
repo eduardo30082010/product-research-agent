@@ -47,10 +47,10 @@ Shops do not publish their sales, so their revenue is unknown.
 {% if shop_failed %}
 The shop search failed; see the errors below.
 {% elif shops %}
-| Shop page | Price |
-|---|---|
+| Shop | Page | Price |
+|---|---|---|
 {% for p in shops %}
-| [{{ p.title|md }}]({{ p.url|md_url }}) | {{ p.price }} |
+| {{ p.site|md }} | [{{ p.title|md }}]({{ p.url|md_url }}) | {{ p.price }} |
 {% endfor %}
 {% else %}
 No shop page gave a price.

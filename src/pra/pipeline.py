@@ -635,8 +635,8 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
         # Stored right before the report, which shows each pick's id (for `pra deep`), and removed
         # again if the report fails, so only picks a report has shown are tracked. save_pick is an
         # upsert, so a resumed run that repeats this stores each pick once.
-        ids = {(pick.candidate.id, pick.country): db.save_pick(conn, rid, pick) for pick in picks}
         try:
+            ids = {(pick.candidate.id, pick.country): db.save_pick(conn, rid, pick) for pick in picks}
             html, _ = report_stage.render(picks, summary, history, out_dir, ctx.today, ctx.settings, pick_ids=ids)
         except BaseException:
             with conn:

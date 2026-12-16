@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
+from pydantic import ValidationError
 
 from pra import db, notify
 from pra.config import assert_plan_billing, load_settings
@@ -28,13 +29,13 @@ from pra.economics import compute_economics
 from pra.http import SourceError
 from pra.llm import ClaudeLLM, UsageLimitError
 from pra.models import Pick, ShortlistItem, StoredPick
-from pra.pricecheck import MAX_TITLE_CHARS
+from pra.pricecheck import MAX_TITLE_CHARS, site_of
 from pra.stages.report import UNKNOWN, _environment, _num, _pct, _roas, _safe_url, money, redact
 from pra.stages.research import _NOT_ONE_ITEM, shop_prices
 from pra.stages.track import lists_product
 
 LIST_DAYS = 14  # `pra deep` without an id lists the picks of these last days
-EXIT_DONE, EXIT_NO_PICK, EXIT_PAUSED, EXIT_FAILED = 0, 2, 75, 1
+EXIT_DONE, EXIT_NO_PICK, EXIT_PAUSED, EXIT_FAILED, EXIT_CONFIG = 0, 2, 75, 1, 78
 EBAY_LIMIT = 200  # eBay's largest page of search results
 EBAY_SELLERS = 30
 SEARCHES = 3
@@ -153,7 +154,7 @@ async def deep_research(ctx, stored: StoredPick, out_dir: Path) -> tuple[Path, P
             "since": s.listed_since.isoformat() if s.listed_since else UNKNOWN,
             "units": _num(s.units_month, 1), "revenue": money(s.revenue_month, currency),
         } for s in sellers],
-        "shops": [{"url": p.url, "href": _safe_url(p.url), "title": p.title or UNKNOWN,
+        "shops": [{"url": p.url, "site": site_of(p.url) or UNKNOWN, "href": _safe_url(p.url), "title": p.title or UNKNOWN,
                    "price": money(p.price, p.currency)} for p in shop],
         "shop_failed": found is None,
         "rejected": sorted(rejected.items()),
@@ -198,7 +199,10 @@ def main_deep(pick_id: int | None) -> int:
     conn = db.connect(pipeline.DB_PATH)
     try:
         if pick_id is None:
-            picks = db.picks_since(conn, date.today() - timedelta(days=LIST_DAYS))
+            picks, unreadable = db.picks_since(conn, date.today() - timedelta(days=LIST_DAYS))
+            if unreadable:
+                print(f"pra deep: {unreadable} saved pick{'s' if unreadable > 1 else ''} could not be read "
+                      "(saved in an older format) and {'are' if unreadable > 1 else 'is'} not listed.")
             if not picks:
                 print(f"pra deep: no picks in the last {LIST_DAYS} days.")
             for sp in picks:
@@ -206,13 +210,22 @@ def main_deep(pick_id: int | None) -> int:
             if picks:
                 print("Run 'uv run pra deep <id>' to research one of them.")
             return EXIT_DONE
-        found = db.pick_by_id(conn, pick_id)
+        try:
+            found = db.pick_by_id(conn, pick_id)
+        except ValidationError:
+            print(f"pra deep: saved pick {pick_id} cannot be read (saved in an older format).")
+            return EXIT_NO_PICK
         if found is None:
             print(f"pra deep: there is no saved pick {pick_id}. Run 'uv run pra deep' to list the picks.")
             return EXIT_NO_PICK
         run_id, stored = found
         assert_plan_billing()
-        settings = load_settings(pipeline.SETTINGS_PATH)
+        try:
+            settings = load_settings(pipeline.SETTINGS_PATH)
+        except Exception as e:  # a TOML or value error in the owner's file: one line, not a traceback
+            print(f"pra deep: {pipeline.SETTINGS_PATH} has an error ({type(e).__name__}: {str(e)[:200]}). "
+                  f"Fix it and run again (exit code {EXIT_CONFIG}).")
+            return EXIT_CONFIG
         fx = db.load_fx(conn, run_id)
 
         async def go() -> tuple[Path, Path]:

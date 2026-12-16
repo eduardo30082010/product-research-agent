@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -728,6 +729,22 @@ async def test_crash_after_picks_are_chosen_stores_them_only_with_the_report(tmp
                           FakeCJ(forbid=True), FakeML(forbid=True), now=NOW + timedelta(hours=5)) == 0
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
+
+
+async def test_crash_while_saving_picks_stores_none(tmp_path, web, monkeypatch):
+    save, calls = pipeline.db.save_pick, []
+
+    def save_then_fail(conn, rid, pick):
+        calls.append(pick)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return save(conn, rid, pick)
+
+    monkeypatch.setattr(pipeline.db, "save_pick", save_then_fail)
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 75
+    conn = open_db(tmp_path)
+    assert stage_done(conn) == "track" and picks_in_db(conn) == []
+    conn.close()
 
 
 async def test_sign_in_problem_mid_research_stops_with_78_and_resumes_after_the_fix(tmp_path, web, monkeypatch,
