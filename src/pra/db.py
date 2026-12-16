@@ -329,6 +329,25 @@ def picks_aged(
     ]
 
 
+def pick_by_id(conn: sqlite3.Connection, pick_id: int) -> tuple[int, StoredPick] | None:
+    """The saved pick with this id and the id of its run, or None."""
+    row = conn.execute("SELECT run_id, saved_on, json FROM picks WHERE id = ?", (pick_id,)).fetchone()
+    if row is None:
+        return None
+    run_id, saved_on, text = row
+    return run_id, StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on), pick=Pick.model_validate_json(text))
+
+
+def picks_since(conn: sqlite3.Connection, since: date) -> list[StoredPick]:
+    """Picks saved on or after `since`, newest first."""
+    rows = conn.execute(
+        "SELECT id, saved_on, json FROM picks WHERE saved_on >= ? ORDER BY saved_on DESC, id DESC",
+        (since.isoformat(),),
+    ).fetchall()
+    return [StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on), pick=Pick.model_validate_json(text))
+            for pick_id, saved_on, text in rows]
+
+
 def save_snapshot(conn: sqlite3.Connection, pick_id: int, age_weeks: int, signals: Signals) -> None:
     """Store a pick's fresh signals at an age. One snapshot per pick and age; a new one replaces it."""
     with conn:

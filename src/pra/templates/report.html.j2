@@ -70,7 +70,7 @@ tr.strong th, tr.strong td { font-weight: 700; }
       <div class="pick-head">
         {% if p.photo_href %}<img src="{{ p.photo_href }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}
         <div>
-          <h4>{{ loop.index }}. {{ p.name }}</h4>
+          <h4>{{ loop.index }}. {{ p.name }}{% if p.id %} (pick {{ p.id }}){% endif %}</h4>
           <p class="meta">{{ p.category }} · Score {{ p.total }} of 100 · Confidence: {{ p.confidence }}</p>
         </div>
       </div>

@@ -1,4 +1,4 @@
-"""The Telegram report: when `pra run` ends, one request to an n8n webhook on this PC.
+"""The Telegram report: when `pra run` (or `pra deep`) ends, one request to an n8n webhook on this PC.
 
 n8n sends the Telegram message (docs/superpowers/specs/2026-12-05-telegram-report-design.md).
 This uses no Claude call. A failure here never touches the run: it prints one line and returns.
@@ -65,8 +65,12 @@ def _newest_report(reports_dir: Path) -> Path | None:
 
 
 def notify(code: int, result: str, reports_dir: Path, *, url: str | None, secret: str | None,
-           transport: httpx.BaseTransport | None = None) -> None:
-    """Send this run's result to the n8n webhook; never raises."""
+           transport: httpx.BaseTransport | None = None, html: Path | None = None,
+           summarize=summary) -> None:
+    """Send this run's result to the n8n webhook; never raises.
+
+    `html` sends that report (pra deep) instead of the newest daily one; `summarize` reads its .md.
+    """
     url, secret = (url or "").strip(), (secret or "").strip()
     if code not in NOTIFY_CODES or not url or not secret:
         return
@@ -74,10 +78,11 @@ def notify(code: int, result: str, reports_dir: Path, *, url: str | None, secret
         data = {"exit_code": str(code), "result": result, "summary": ""}
         files = {}
         # The report this run just wrote is the newest one, also for a run resumed on a later day.
-        html = _newest_report(Path(reports_dir)) if code == 0 else None
-        if html is not None:
-            md = html.with_name("report.md")
-            data["summary"] = summary(md.read_text(encoding="utf-8")) if md.is_file() else ""
+        if code == 0 and html is None:
+            html = _newest_report(Path(reports_dir))
+        if code == 0 and html is not None:
+            md = html.with_suffix(".md")
+            data["summary"] = summarize(md.read_text(encoding="utf-8")) if md.is_file() else ""
             files["report"] = ("report.html", html.read_bytes(), "text/html")
         # Every field as a form part, so the request is multipart with or without the file.
         parts = {name: (None, value) for name, value in data.items()} | files

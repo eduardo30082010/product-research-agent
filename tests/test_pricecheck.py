@@ -288,3 +288,14 @@ def test_an_unreadable_row_becomes_unknown_instead_of_failing_the_reply():
 ])
 def test_site_is_the_registrable_host(url, site):
     assert site_of(url) == site
+
+
+async def test_read_prices_takes_limits():
+    urls = [f"https://shop-{n}.com/p" for n in range(3)]
+    shops = Shops({u: ld(product(20 + n)) for n, u in enumerate(urls)})
+    rows = [PageRow(url=u, title="t") for u in urls]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(shops.handle)) as client:
+        prices, _ = await read_prices(client, rows, "US", " ".join(urls), TODAY, max_pages=2)
+        assert len(prices) == 2 and len(shops.asked) == 2
+        prices, _ = await read_prices(client, rows, "US", " ".join(urls), TODAY, max_prices=1)
+        assert len(prices) == 1

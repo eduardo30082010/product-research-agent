@@ -18,7 +18,7 @@ Every number is computed by code from the linked sources and dated. Missing valu
 {% endif %}
 {% for p in l.picks %}
 
-#### {{ loop.index }}. {{ p.name|md }}
+#### {{ loop.index }}. {{ p.name|md }}{% if p.id %} (pick {{ p.id }}){% endif %}
 
 {{ p.category|md }} · Score {{ p.total }} of 100 · Confidence: {{ p.confidence }}
 

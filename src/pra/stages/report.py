@@ -511,7 +511,8 @@ def _summary_view(summary: dict) -> dict:
 
 
 def build_view(
-    picks: list[Pick], summary: dict, history: list[HistoryRow], today: date, settings: Settings
+    picks: list[Pick], summary: dict, history: list[HistoryRow], today: date, settings: Settings,
+    pick_ids: dict[tuple[str, str], int] | None = None,
 ) -> dict:
     """Template data. The list cap comes from settings.caps.picks_per_list; there is no default."""
     picks_per_list = settings.caps.picks_per_list
@@ -528,7 +529,8 @@ def build_view(
             mine = [row for row in researched if row.get("country") == code and row.get("list_name") == key]
             lists.append({
                 "title": title,
-                "picks": [_pick_view(p, today) for p in chosen],
+                "picks": [{**_pick_view(p, today), "id": (pick_ids or {}).get((p.candidate.id, p.country))}
+                          for p in chosen],
                 "note": _list_note(len(chosen), key, code, picks_per_list, researched=len(mine),
                                    kept=sum(1 for row in mine if row.get("kept")),
                                    dropped=sum(1 for row in mine if row.get("dropped")),
@@ -607,13 +609,15 @@ def render(
     out_dir: Path,
     today: date,
     settings: Settings,
+    pick_ids: dict[tuple[str, str], int] | None = None,
 ) -> tuple[Path, Path]:
     """Write out_dir/YYYY-MM-DD/report.html and report.md; return both paths.
 
     `settings` is required so the owner's caps.picks_per_list always applies, both to
-    how many picks each list shows and to when the short-list note appears.
+    how many picks each list shows and to when the short-list note appears. `pick_ids` maps
+    (candidate id, country) to the saved pick id shown in each heading, for `pra deep`.
     """
-    view = build_view(picks, summary, history, today, settings)
+    view = build_view(picks, summary, history, today, settings, pick_ids)
     folder = Path(out_dir) / today.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
     html_path, md_path = folder / "report.html", folder / "report.md"

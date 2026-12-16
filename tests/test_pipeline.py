@@ -1643,3 +1643,10 @@ async def test_researched_since_lists_other_runs_from_the_last_days(tmp_path):
         ids[name] = run.id
     since = NOW.date() - timedelta(days=pipeline.RESEARCH_REPEAT_DAYS)
     assert db.researched_since(conn, ids["now"], since) == {"six:US"}  # not its own run, not 8 days ago
+
+
+async def test_report_shows_saved_pick_ids(tmp_path, web):
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 0
+    shown = sorted(int(n) for n in re.findall(r"^#### \d+\. .+ \(pick (\d+)\)$", report_md(tmp_path), re.M))
+    conn = open_db(tmp_path)
+    assert shown and shown == sorted(i for (i,) in conn.execute("SELECT id FROM picks"))
