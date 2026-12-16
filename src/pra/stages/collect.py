@@ -305,7 +305,8 @@ async def _ml(ctx) -> list[RawLead]:
     return leads
 
 
-async def _stores(ctx, found: dict[Country, list[str]], stores_path: Path) -> list[RawLead]:
+async def _stores(ctx, found: dict[Country, list[str]], stores_path: Path,
+                  catalogs: dict[str, list[StoreItem] | None]) -> list[RawLead]:
     plan: list[tuple[str, Country, bool]] = []  # (store root, country, found by the web call)
     planned: set[tuple[str, Country]] = set()
     configured: set[str] = set()
@@ -328,7 +329,6 @@ async def _stores(ctx, found: dict[Country, list[str]], stores_path: Path) -> li
             plan.append((root, country, True))
 
     cutoff = ctx.today - timedelta(days=STORE_WINDOW_DAYS)
-    catalogs: dict[str, list[StoreItem] | None] = {}
     leads: list[RawLead] = []
     new_stores: list[tuple[str, Country]] = []
     for root, country, discovered in plan:
@@ -339,7 +339,7 @@ async def _stores(ctx, found: dict[Country, list[str]], stores_path: Path) -> li
                 raise
             except Exception as e:
                 catalogs[root] = None
-                _fail(ctx, "shopify", e)
+                _fail(ctx, f"store catalog {root} failed", e)
         items = catalogs[root]
         if items is None:
             continue
@@ -480,8 +480,12 @@ def save_discovered_stores(path: Path, stores: list[tuple[str, Country]], today:
 # --- stage -------------------------------------------------------------------------
 
 
-async def collect(ctx, stores_path: Path = DEFAULT_STORES_PATH) -> list[RawLead]:
-    """Raw leads from web research, CJ, Mercado Livre and competitor stores. See the module docstring."""
+async def collect(ctx, stores_path: Path = DEFAULT_STORES_PATH,
+                  catalogs: dict[str, list[StoreItem] | None] | None = None) -> list[RawLead]:
+    """Raw leads from web research, CJ, Mercado Livre and competitor stores. See the module docstring.
+
+    `catalogs` (store URL to catalog, None = failed) is filled as stores are read, so later stages of
+    the run reuse them: Shopify answers HTTP 429 to a second read minutes after the first."""
     leads: list[RawLead] = []
     found: dict[Country, list[str]] = {}
     if ctx.searches_left > 0:
@@ -489,5 +493,5 @@ async def collect(ctx, stores_path: Path = DEFAULT_STORES_PATH) -> list[RawLead]
         leads += web_leads
     leads += await _cj(ctx)
     leads += await _ml(ctx)
-    leads += await _stores(ctx, found, stores_path)
+    leads += await _stores(ctx, found, stores_path, {} if catalogs is None else catalogs)
     return _dedupe(leads)

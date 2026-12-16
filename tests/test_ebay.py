@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+from datetime import date
 
 import httpx
 import pytest
 
 from pra import http
-from pra.sources.ebay import FILTER, EbayClient, Listing
+from pra.sources.ebay import FILTER, LIMIT, EbayClient, ItemSales, Listing
 
 
 @pytest.fixture(autouse=True)
@@ -25,8 +26,9 @@ def summary(title="Posture Corrector Adjustable", value="24.99", currency="USD",
 
 
 class FakeEbay:
-    def __init__(self, items=(), search_status=(200,), token_status=200):
+    def __init__(self, items=(), search_status=(200,), token_status=200, item=None):
         self.items, self.search_status, self.token_status = list(items), list(search_status), token_status
+        self.item = item
         self.requests: list[httpx.Request] = []
         self.tokens = 0
 
@@ -40,12 +42,19 @@ class FakeEbay:
         status = self.search_status.pop(0) if self.search_status else 200
         if status != 200:
             return httpx.Response(status, json={"errors": []})
+        if request.url.path.startswith("/buy/browse/v1/item/"):
+            return httpx.Response(200, json=self.item)
         return httpx.Response(200, json={"itemSummaries": self.items})
 
 
-async def search(fake, query="posture corrector"):
+async def search(fake, query="posture corrector", **kw):
     async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)) as client:
-        return await EbayClient(client, "app-id", "cert-id").search(query)
+        return await EbayClient(client, "app-id", "cert-id").search(query, **kw)
+
+
+async def item(fake, item_id="v1|123|0"):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)) as client:
+        return await EbayClient(client, "app-id", "cert-id").item(item_id)
 
 
 async def test_search_signs_in_once_and_asks_for_new_fixed_price_us_listings():
@@ -87,3 +96,36 @@ async def test_unusable_results_are_skipped(item):
 
 async def test_no_results_is_an_empty_list():
     assert await search(FakeEbay()) == []
+
+
+async def test_search_sends_limit():
+    fake = FakeEbay()
+    await search(fake, limit=200)
+    await search(fake)
+    assert [r.url.params["limit"] for r in fake.requests if "item_summary" in r.url.path] == ["200", str(LIMIT)]
+
+
+async def test_listing_keeps_item_id():
+    (found,) = await search(FakeEbay([{**summary(), "itemId": "v1|123|0"}]))
+    assert found.item_id == "v1|123|0"
+
+
+async def test_item_reads_sold_created_price():
+    fake = FakeEbay(item={"estimatedAvailabilities": [{"estimatedSoldQuantity": 1512}],
+                          "itemCreationDate": "2026-02-10T08:12:55.000Z",
+                          "price": {"value": "7.99", "currency": "USD"}})
+    assert await item(fake) == ItemSales(1512, date(2026, 2, 10), 7.99)
+    assert fake.requests[-1].url.raw_path == b"/buy/browse/v1/item/v1%7C123%7C0"
+    assert fake.requests[-1].headers["X-EBAY-C-MARKETPLACE-ID"] == "EBAY_US"
+
+
+async def test_item_missing_fields_are_none():
+    assert await item(FakeEbay(item={})) == ItemSales(None, None, None)
+    fake = FakeEbay(item={"price": {"value": "7.99", "currency": "EUR"}, "itemCreationDate": "soon",
+                          "estimatedAvailabilities": [{"estimatedSoldQuantity": "many"}]})
+    assert await item(fake) == ItemSales(None, None, None)
+
+
+async def test_item_failure_raises():
+    with pytest.raises(http.SourceError, match="eBay item"):
+        await item(FakeEbay(item={}, search_status=[500, 500, 500, 500, 500]))

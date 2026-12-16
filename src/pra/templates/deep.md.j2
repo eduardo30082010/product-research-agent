@@ -1,0 +1,68 @@
+# Deep research: {{ name|md }} (pick {{ id }})
+
+{{ date }} · {{ country }} ({{ currency }}) · {{ list_name }} list, picked {{ saved_on }} · Supplier cost: {{ supplier_cost }}
+
+Every number is read by code from the linked pages and listings. Missing values show as "unknown".
+
+## Summary
+
+- Prices found: {{ count }}
+- Average: {{ average }}
+- Median: {{ median }}
+- Lowest: {{ low }} · Highest: {{ high }}
+- Profit per order at the median: {{ after.profit }} (in the report: {{ before.profit }})
+{% if is_us %}
+- eBay sales per month: {{ ebay_units }} units, {{ ebay_revenue }} revenue ({{ ebay_counted }} of {{ sellers|length }} sellers with a sold count)
+{% endif %}
+
+## Economics
+
+| | In the report | At the median |
+|---|---|---|
+| Selling price | {{ before.price }} | {{ after.price }} |
+| Profit per order | {{ before.profit }} | {{ after.profit }} |
+| Margin | {{ before.margin }} | {{ after.margin }} |
+| Break-even ROAS | {{ before.roas }} | {{ after.roas }} |
+{% if is_us %}
+
+## eBay sellers
+
+eBay sales per month are averages over each listing's life (sold so far, divided by the months since it was listed, at least 1).
+
+{% if sellers %}
+| Seller | Listing | Price | Sold | Listed since | Units/month | Revenue/month |
+|---|---|---|---|---|---|---|
+{% for s in sellers %}
+| seller {{ s.number }} | [{{ s.title|md }}]({{ s.url|md_url }}) | {{ s.price }} | {{ s.sold }} | {{ s.since }} | {{ s.units }} | {{ s.revenue }} |
+{% endfor %}
+{% else %}
+No eBay seller found for this product.
+{% endif %}
+{% endif %}
+
+## Shops
+
+Shops do not publish their sales, so their revenue is unknown.
+
+{% if shop_failed %}
+The shop search failed; see the errors below.
+{% elif shops %}
+| Shop | Page | Price |
+|---|---|---|
+{% for p in shops %}
+| {{ p.site|md }} | [{{ p.title|md }}]({{ p.url|md_url }}) | {{ p.price }} |
+{% endfor %}
+{% else %}
+No shop page gave a price.
+{% endif %}
+{% if rejected %}
+
+Pages that gave no price: {{ rejected_text }}
+
+{% endif %}
+## Run
+
+- Web searches used: {{ searches }}
+{% for e in errors %}
+- Error: {{ e|md }}
+{% endfor %}

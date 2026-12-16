@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from pra.models import Pick, Signals, StoredPick
 
@@ -327,6 +327,32 @@ def picks_aged(
                    pick=Pick.model_validate_json(text))
         for pick_id, saved_on, text in rows
     ]
+
+
+def pick_by_id(conn: sqlite3.Connection, pick_id: int) -> tuple[int, StoredPick] | None:
+    """The saved pick with this id and the id of its run, or None."""
+    row = conn.execute("SELECT run_id, saved_on, json FROM picks WHERE id = ?", (pick_id,)).fetchone()
+    if row is None:
+        return None
+    run_id, saved_on, text = row
+    return run_id, StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on), pick=Pick.model_validate_json(text))
+
+
+def picks_since(conn: sqlite3.Connection, since: date) -> tuple[list[StoredPick], int]:
+    """Picks saved on or after `since`, newest first, and how many rows could not be read
+    (saved by an older version whose pick no longer matches the model)."""
+    rows = conn.execute(
+        "SELECT id, saved_on, json FROM picks WHERE saved_on >= ? ORDER BY saved_on DESC, id DESC",
+        (since.isoformat(),),
+    ).fetchall()
+    picks, unreadable = [], 0
+    for pick_id, saved_on, text in rows:
+        try:
+            picks.append(StoredPick(id=pick_id, saved_on=date.fromisoformat(saved_on),
+                                    pick=Pick.model_validate_json(text)))
+        except ValidationError:
+            unreadable += 1
+    return picks, unreadable
 
 
 def save_snapshot(conn: sqlite3.Connection, pick_id: int, age_weeks: int, signals: Signals) -> None:

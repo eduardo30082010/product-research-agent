@@ -27,3 +27,20 @@ def _no_billing_guard_variables(monkeypatch):
         # when the test (or a .env file it loads) sets the variable again.
         monkeypatch.setenv(name, "set-by-conftest")
         monkeypatch.delenv(name)
+
+
+WEBHOOK_VARIABLES = ("PRA_N8N_WEBHOOK_URL", "PRA_N8N_SECRET")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_env_file(monkeypatch, tmp_path):
+    """Run from the main folder, a test would load the owner's .env and post to the real n8n
+    webhook, sending fake run alerts to Telegram. Every test starts with no .env and no webhook
+    settings; a test that needs either sets it itself."""
+    from pra import cli, ml_auth, pipeline
+
+    for module in (pipeline, cli, ml_auth):
+        monkeypatch.setattr(module, "ENV_PATH", tmp_path / "no-such.env")
+    for name in WEBHOOK_VARIABLES:
+        monkeypatch.setenv(name, "set-by-conftest")
+        monkeypatch.delenv(name)

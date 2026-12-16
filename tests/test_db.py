@@ -15,7 +15,9 @@ from pra.db import (
     load_snapshot,
     log_error,
     mark_stage,
+    pick_by_id,
     picks_aged,
+    picks_since,
     save_fx,
     save_items,
     save_pick,
@@ -319,6 +321,25 @@ def test_picks_aged_tolerance(tmp_path):
     got = {sp.id for sp in picks_aged(c, 28, today)}
     assert got == {ids[25], ids[27], ids[28], ids[31]}
     assert {sp.id for sp in picks_aged(c, 28, today, tolerance=0)} == {ids[28]}
+
+
+def test_pick_by_id(tmp_path):
+    c = connect(tmp_path / "a.db"); r = start_or_resume_run(c, T0)
+    pid = save_pick(c, r.id, pick())
+    run_id, sp = pick_by_id(c, pid)
+    assert run_id == r.id and sp.id == pid and sp.saved_on == T0.date() and sp.pick == pick()
+    assert pick_by_id(c, pid + 1) is None
+
+
+def test_picks_since(tmp_path):
+    c = connect(tmp_path / "a.db")
+    today = date(2026, 12, 27)
+    ids = {}
+    for back in (20, 3, 1):
+        r = start_or_resume_run(c, datetime.combine(today - timedelta(days=back), T0.time()))
+        ids[back] = save_pick(c, r.id, pick(f"c{back}"))
+        finish_run(c, r.id, "done")
+    assert [sp.id for sp in picks_since(c, today - timedelta(days=14))[0]] == [ids[1], ids[3]]
 
 
 def test_snapshot_roundtrip_and_overwrite(tmp_path):

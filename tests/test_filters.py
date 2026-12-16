@@ -258,3 +258,24 @@ def test_keyword_fused_to_version_number():
     assert keyword_excluded("Bluetooth5.0 phone stand", kw) == "bluetooth"
     assert keyword_excluded("Desk lamp 2000mAh battery", kw) == "battery"
     assert keyword_excluded("Batteryless clock", kw) is None
+
+
+def guessed(base, country="US"):
+    """Economics at the 3x fallback price, with 4% payment fees and 5% returns."""
+    price = 3 * base
+    landed = base + 0.09 * price
+    return Economics(country=country, currency="USD" if country == "US" else "BRL", price=price,
+                     price_source="fallback", product_cost=base - 6.0, shipping=6.0, import_tax=0.0, icms=0.0,
+                     payment_fees=0.04 * price, returns=0.05 * price, landed_cost=landed,
+                     contribution=price - landed, margin=1 - landed / price, break_even_roas=price / (price - landed))
+
+
+def test_guessed_price_band_uses_the_lowest_price_that_meets_the_margin():
+    # $45 landed: 3x guesses $135, over the $120 cap, but $110 already gives the 50% margin
+    assert hard_filter(offer(), fr(), guessed(45.0), "US", TH) is None
+    # $50 landed needs $122 for 50%: no price inside the band works
+    assert hard_filter(offer(), fr(), guessed(50.0), "US", TH) == "price band"
+
+
+def test_confirmed_price_outside_the_band_still_fails():
+    assert hard_filter(offer(), fr(), econ(price=135.0), "US", TH) == "price band"

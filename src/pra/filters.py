@@ -218,7 +218,15 @@ def hard_filter(
     if not freight.days_max <= max_days:
         return "delivery days"
     lo, hi = thresholds.price_us if country == "US" else thresholds.price_br
-    if not lo - _EPS <= econ.price <= hi + _EPS:
+    if econ.price_source == "fallback":
+        # No market price yet: the 3x guess is not a price anyone set. The product can still be
+        # sold inside the band if the lowest price that meets the minimum margin is not above it.
+        fee_rate = (econ.payment_fees + econ.returns) / econ.price
+        base = econ.landed_cost - econ.payment_fees - econ.returns
+        room = 1 - fee_rate - thresholds.min_margin
+        if not (room > 0 and base / room <= hi + _EPS):
+            return "price band"
+    elif not lo - _EPS <= econ.price <= hi + _EPS:
         return "price band"
     if not econ.margin >= thresholds.min_margin - _EPS:
         return "margin"

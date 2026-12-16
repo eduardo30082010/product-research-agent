@@ -97,7 +97,7 @@ similar size and quantity) new to shoppers in {market}. Code opens the pages and
 
 Rules:
 - You have at most {max_turns} turns. Reply with the JSON by turn {max_turns}.
-- Use exactly {searches} web search, with blocked_domains {blocked}: those sites refuse automated \
+- Use exactly {searches} web search{plural}, with blocked_domains {blocked}: those sites refuse automated \
 reading. Do not open any page.
 - "pages": one entry per page, taken from that search's results only, best match first, with "url" \
 (the full address exactly as the results give it) and "title" (its title in the results).
@@ -288,30 +288,43 @@ def _priced(ctx, it: ShortlistItem, prices: list[CompetitorPrice], rejected: dic
                       searches_left=ctx.searches_left, prices_rejected=rejected, deep=False)
 
 
+async def shop_prices(ctx, it: ShortlistItem, *, searches: int = PRICE_SEARCHES, max_pages: int = MAX_PAGES,
+                      max_prices: int = MAX_PRICES) -> tuple[list[CompetitorPrice], dict[str, int]] | None:
+    """One Haiku call names shop pages; code reads their prices. None when the call failed."""
+    turns = PRICE_TURNS + searches - PRICE_SEARCHES  # one more turn per extra search, if they run one at a time
+    prompt = PRICE_PROMPT.format(
+        market=MARKETS[it.country],
+        max_pages=max_pages,
+        searches=searches,
+        plural="" if searches == 1 else "es",
+        blocked=json.dumps(BLOCKED_SITES),
+        max_turns=turns,
+        facts=data_json(_facts(it)),
+    )
+    reply = await _ask(ctx, it, prompt, PriceReply, ctx.settings.models.extract, searches,
+                       tools=PRICE_TOOLS, max_turns=turns)
+    if reply is None:
+        return None
+    # Only pages in this item's own search results are opened.
+    results = getattr(ctx.llm, "last_tool_results", None)
+    searched = "\n".join(f"{r.url or ''}\n{r.text}" for r in (results if isinstance(results, list) else []))
+    pages, rejected = await read_prices(ctx.http, reply.pages or [], it.country, searched, ctx.today,
+                                        max_pages=max_pages, max_prices=max_prices)
+    return pages, dict(rejected)
+
+
 async def _check_price(ctx, it: ShortlistItem) -> Researched:
     from pra.stages.reprice import MIN_SITES  # it imports this module
 
     ebay = await _ebay_prices(ctx, it)
     if len(ebay) >= MIN_SITES:  # enough eBay sellers: no Claude call and no web search
         return _priced(ctx, it, ebay, {})
-    prompt = PRICE_PROMPT.format(
-        market=MARKETS[it.country],
-        max_pages=MAX_PAGES,
-        searches=PRICE_SEARCHES,
-        blocked=json.dumps(BLOCKED_SITES),
-        max_turns=PRICE_TURNS,
-        facts=data_json(_facts(it)),
-    )
-    reply = await _ask(ctx, it, prompt, PriceReply, ctx.settings.models.extract, PRICE_SEARCHES,
-                       tools=PRICE_TOOLS, max_turns=PRICE_TURNS)
-    if reply is None:
+    found = await shop_prices(ctx, it)
+    if found is None:
         return Researched(item=it, research=Research(risk_flags=[FAILED_FLAG]),
                           searches_left=ctx.searches_left, deep=False)
-    # Only pages in this item's own search results are opened.
-    results = getattr(ctx.llm, "last_tool_results", None)
-    searched = "\n".join(f"{r.url or ''}\n{r.text}" for r in (results if isinstance(results, list) else []))
-    pages, rejected = await read_prices(ctx.http, reply.pages or [], it.country, searched, ctx.today)
-    return _priced(ctx, it, (ebay + pages)[:MAX_PRICES], dict(rejected))
+    pages, rejected = found
+    return _priced(ctx, it, (ebay + pages)[:MAX_PRICES], rejected)
 
 
 async def _research_one(ctx, it: ShortlistItem, share: int, prices: Research) -> Research:

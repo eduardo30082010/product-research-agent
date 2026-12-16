@@ -1,8 +1,11 @@
 # Overrides for the defaults in src/pra/config.py. Uncomment to change.
 # [costs]
 # us_duty_rate = 0.30
-# [thresholds]
-# min_margin = 0.50
+[thresholds]
+# Set by the owner on 2026-12-16 after 13 runs found no picks: 40% margin matches the
+# break-even ROAS limit of 2.5, and US products up to $150 can be picked.
+min_margin = 0.40
+price_us = [25, 150]
 
 # Mercado Livre Brasil top-level categories used for trend phrases (looked up 2026-11-29).
 # MLB1574 Casa, Móveis e Decoração; MLB1276 Esportes e Fitness; MLB1051 Celulares e Telefones

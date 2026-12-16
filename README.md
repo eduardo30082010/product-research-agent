@@ -46,16 +46,17 @@ Never choose an API key or "Anthropic Console" option. Never set `ANTHROPIC_API_
 
 Follow [API keys](#api-keys) below.
 
-### Step 5 (optional): Add competitor stores
+### Step 5 (optional): Add Brazilian competitor stores
 
-Open `config/competitor_stores.toml` in Notepad. Add the addresses of Shopify stores you compete with, in quotes, separated by commas:
+The agent finds competitor stores by itself: it adds them under `discovered` in `config/competitor_stores.toml`, each with a note that gives the country and the date. For a US pick you want to look at closer, use [Deep research on one pick](#deep-research-on-one-pick).
+
+If you know Brazilian Shopify stores you compete with, open `config/competitor_stores.toml` in Notepad and add their addresses to `br`, in quotes, separated by commas:
 
 ```toml
-us = ["https://shop.example.com", "https://another.example.com"]
 br = ["https://loja.example.com"]
 ```
 
-The agent uses these stores to count how many shops sell a product and to find selling prices. When no store and no Mercado Livre listing gives a price, a short price check finds competitor prices on shop pages (see [Where competitor prices come from](#where-competitor-prices-come-from)). It also finds stores by itself and adds them under `discovered`, each with a note that gives the country and the date. Look at that list now and then. Move a good store to `us` or `br`, and delete the ones you do not want.
+The agent uses these stores to count how many shops sell a product and to find selling prices. When no store and no Mercado Livre listing gives a price, a short price check finds competitor prices on shop pages (see [Where competitor prices come from](#where-competitor-prices-come-from)). Look at the `discovered` list now and then. Move a good Brazilian store to `br`, and delete the ones you do not want.
 
 ### Step 6: Check the setup
 
@@ -125,6 +126,29 @@ Two runs never go at the same time. If a run is going, from the scheduled task o
 It does not start a second run on a day when a run already finished, because that would use the YouTube quota twice. To run again anyway, delete that day's `data\logs\day-<yyyyMMdd>.done` file first.
 
 Before it starts, it clears the day's notes. So if your run pauses at the plan usage limit, the scheduled task tries again 5 hours later, up to 4 times. You can also start this script again after the limit resets.
+
+### Deep research on one pick
+
+Before you spend effort on a pick, look at it closer. Each pick in the report shows its number, for example "Posture Corrector (pick 42)".
+
+```powershell
+uv run pra deep
+```
+
+lists the picks of the last 14 days with their numbers.
+
+```powershell
+uv run pra deep 42
+```
+
+researches pick 42 and writes `reports\deep\<date>-pick-42.html`. It is also sent to Telegram when the Telegram report is set up. The report shows:
+
+- every seller found, with a link: up to 30 eBay sellers (US picks) and up to 20 shop pages, from 3 web searches
+- the average, median, lowest and highest price
+- your profit per order and break-even ROAS at the median price, next to the report's
+- for each eBay seller: units sold, the date it was listed, and units and revenue per month. These are averages over the listing's whole life.
+
+Shops do not publish their sales, so their revenue shows as "unknown". eBay seller names are never saved: sellers are numbered (seller 1, seller 2). One deep research uses one Haiku call with 3 web searches, and the eBay part uses no Claude at all.
 
 ## API keys
 

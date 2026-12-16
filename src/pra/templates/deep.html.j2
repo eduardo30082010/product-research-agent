@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Deep research: {{ name }} (pick {{ id }})</title>
+<style>
+:root { --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1b; --muted: #62625e; --line: #deddd8; --accent: #2f5d50; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --card: #1f1f1d; --ink: #ebeae6; --muted: #a3a29c; --line: #34342f; --accent: #8cc4b0; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 1.7rem; margin: 0 0 4px; }
+h2 { font-size: 1.35rem; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); }
+p { margin: 4px 0; }
+a { color: var(--accent); overflow-wrap: anywhere; }
+.lede, .sub { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; background: var(--card); }
+th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.table-wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Deep research: {{ name }} (pick {{ id }})</h1>
+  <p class="lede">{{ date }} · {{ country }} ({{ currency }}) · {{ list_name }} list, picked {{ saved_on }} · Supplier cost: {{ supplier_cost }}</p>
+  <p class="lede">Every number is read by code from the linked pages and listings. Missing values show as "unknown".</p>
+</header>
+
+<h2>Summary</h2>
+<ul>
+  <li>Prices found: {{ count }}</li>
+  <li>Average: {{ average }}</li>
+  <li>Median: {{ median }}</li>
+  <li>Lowest: {{ low }} · Highest: {{ high }}</li>
+  <li>Profit per order at the median: {{ after.profit }} (in the report: {{ before.profit }})</li>
+  {% if is_us %}<li>eBay sales per month: {{ ebay_units }} units, {{ ebay_revenue }} revenue ({{ ebay_counted }} of {{ sellers|length }} sellers with a sold count)</li>{% endif %}
+</ul>
+
+<h2>Economics</h2>
+<table>
+  <tr><th></th><th class="num">In the report</th><th class="num">At the median</th></tr>
+  <tr><th>Selling price</th><td class="num">{{ before.price }}</td><td class="num">{{ after.price }}</td></tr>
+  <tr><th>Profit per order</th><td class="num">{{ before.profit }}</td><td class="num">{{ after.profit }}</td></tr>
+  <tr><th>Margin</th><td class="num">{{ before.margin }}</td><td class="num">{{ after.margin }}</td></tr>
+  <tr><th>Break-even ROAS</th><td class="num">{{ before.roas }}</td><td class="num">{{ after.roas }}</td></tr>
+</table>
+
+{% if is_us %}
+<h2>eBay sellers</h2>
+<p class="sub">eBay sales per month are averages over each listing's life (sold so far, divided by the months since it was listed, at least 1).</p>
+{% if sellers %}
+<div class="table-wrap"><table>
+  <tr><th>Seller</th><th>Listing</th><th class="num">Price</th><th class="num">Sold</th><th>Listed since</th><th class="num">Units/month</th><th class="num">Revenue/month</th></tr>
+  {% for s in sellers %}
+  <tr><td>seller {{ s.number }}</td>
+    <td>{% if s.href %}<a href="{{ s.href }}" rel="noopener noreferrer">{{ s.title }}</a>{% else %}{{ s.title }}{% endif %}</td>
+    <td class="num">{{ s.price }}</td><td class="num">{{ s.sold }}</td><td>{{ s.since }}</td>
+    <td class="num">{{ s.units }}</td><td class="num">{{ s.revenue }}</td></tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<p>No eBay seller found for this product.</p>
+{% endif %}
+{% endif %}
+
+<h2>Shops</h2>
+<p class="sub">Shops do not publish their sales, so their revenue is unknown.</p>
+{% if shop_failed %}
+<p>The shop search failed; see the errors below.</p>
+{% elif shops %}
+<table>
+  <tr><th>Shop</th><th>Page</th><th class="num">Price</th></tr>
+  {% for p in shops %}
+  <tr><td>{{ p.site }}</td><td>{% if p.href %}<a href="{{ p.href }}" rel="noopener noreferrer">{{ p.title }}</a>{% else %}{{ p.title }}{% endif %}</td><td class="num">{{ p.price }}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>No shop page gave a price.</p>
+{% endif %}
+{% if rejected %}
+<p class="sub">Pages that gave no price: {{ rejected_text }}</p>
+{% endif %}
+
+<h2>Run</h2>
+<ul>
+  <li>Web searches used: {{ searches }}</li>
+  {% for e in errors %}<li>Error: {{ e }}</li>{% endfor %}
+</ul>
+</main>
+</body>
+</html>

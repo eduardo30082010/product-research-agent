@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -413,7 +414,8 @@ def web(monkeypatch):
     """Fake store catalogs, YouTube and shop pages for every module that reads them."""
     SHOP_PAGES.clear()
     monkeypatch.setattr(pricecheck, "get_page", fake_get_page)
-    fakes = SimpleNamespace(shop=FakeShopify(), yt=FakeYouTube(), collect_shop=FakeShopify(),
+    shop = FakeShopify()  # collect and signals share one run's catalogs, so one fake answers both
+    fakes = SimpleNamespace(shop=shop, yt=FakeYouTube(), collect_shop=shop,
                             track_shop=FakeShopify(), track_yt=FakeYouTube())
     monkeypatch.setattr(pipeline, "fetch_catalog", fakes.shop)
     monkeypatch.setattr(pipeline, "quarter_counts", fakes.yt)
@@ -730,6 +732,28 @@ async def test_crash_after_picks_are_chosen_stores_them_only_with_the_report(tmp
     assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
 
 
+async def test_store_catalogs_are_read_once_per_run(tmp_path, web):
+    # Shopify answers HTTP 429 to a second /products.json read minutes after the first one.
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 0
+    assert web.shop.calls and len(web.shop.calls) == len(set(web.shop.calls))
+
+
+async def test_crash_while_saving_picks_stores_none(tmp_path, web, monkeypatch):
+    save, calls = pipeline.db.save_pick, []
+
+    def save_then_fail(conn, rid, pick):
+        calls.append(pick)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return save(conn, rid, pick)
+
+    monkeypatch.setattr(pipeline.db, "save_pick", save_then_fail)
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 75
+    conn = open_db(tmp_path)
+    assert stage_done(conn) == "track" and picks_in_db(conn) == []
+    conn.close()
+
+
 async def test_sign_in_problem_mid_research_stops_with_78_and_resumes_after_the_fix(tmp_path, web, monkeypatch,
                                                                                     capsys):
     expired = PlanAuthError("Not logged in · Please run /login")
@@ -1013,7 +1037,7 @@ async def test_zero_candidates_still_writes_report(tmp_path, web):
     assert md.count("Only 0 products met the evidence bar this week.") == 4
     assert "no supplier: 10" in md
     assert llm.calls == ["WebReply", "GroupReply"]  # nothing left to match, check, research or describe
-    assert web.yt.calls == [] and web.shop.calls == []
+    assert web.yt.calls == [] and len(web.shop.calls) == len(set(web.shop.calls))  # only collect read them
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "done" and picks_in_db(conn) == []
 
@@ -1643,3 +1667,10 @@ async def test_researched_since_lists_other_runs_from_the_last_days(tmp_path):
         ids[name] = run.id
     since = NOW.date() - timedelta(days=pipeline.RESEARCH_REPEAT_DAYS)
     assert db.researched_since(conn, ids["now"], since) == {"six:US"}  # not its own run, not 8 days ago
+
+
+async def test_report_shows_saved_pick_ids(tmp_path, web):
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 0
+    shown = sorted(int(n) for n in re.findall(r"^#### \d+\. .+ \(pick (\d+)\)$", report_md(tmp_path), re.M))
+    conn = open_db(tmp_path)
+    assert shown and shown == sorted(i for (i,) in conn.execute("SELECT id FROM picks"))
