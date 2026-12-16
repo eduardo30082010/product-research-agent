@@ -414,7 +414,8 @@ def web(monkeypatch):
     """Fake store catalogs, YouTube and shop pages for every module that reads them."""
     SHOP_PAGES.clear()
     monkeypatch.setattr(pricecheck, "get_page", fake_get_page)
-    fakes = SimpleNamespace(shop=FakeShopify(), yt=FakeYouTube(), collect_shop=FakeShopify(),
+    shop = FakeShopify()  # collect and signals share one run's catalogs, so one fake answers both
+    fakes = SimpleNamespace(shop=shop, yt=FakeYouTube(), collect_shop=shop,
                             track_shop=FakeShopify(), track_yt=FakeYouTube())
     monkeypatch.setattr(pipeline, "fetch_catalog", fakes.shop)
     monkeypatch.setattr(pipeline, "quarter_counts", fakes.yt)
@@ -731,6 +732,12 @@ async def test_crash_after_picks_are_chosen_stores_them_only_with_the_report(tmp
     assert db.status_of(conn, 1) == "done" and len(picks_in_db(conn)) == 4
 
 
+async def test_store_catalogs_are_read_once_per_run(tmp_path, web):
+    # Shopify answers HTTP 429 to a second /products.json read minutes after the first one.
+    assert await run_once(tmp_path, FakeClaude(), FakeCJ(), FakeML()) == 0
+    assert web.shop.calls and len(web.shop.calls) == len(set(web.shop.calls))
+
+
 async def test_crash_while_saving_picks_stores_none(tmp_path, web, monkeypatch):
     save, calls = pipeline.db.save_pick, []
 
@@ -1030,7 +1037,7 @@ async def test_zero_candidates_still_writes_report(tmp_path, web):
     assert md.count("Only 0 products met the evidence bar this week.") == 4
     assert "no supplier: 10" in md
     assert llm.calls == ["WebReply", "GroupReply"]  # nothing left to match, check, research or describe
-    assert web.yt.calls == [] and web.shop.calls == []
+    assert web.yt.calls == [] and len(web.shop.calls) == len(set(web.shop.calls))  # only collect read them
     conn = open_db(tmp_path)
     assert db.status_of(conn, 1) == "done" and picks_in_db(conn) == []
 

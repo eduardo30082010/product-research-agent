@@ -556,7 +556,7 @@ async def _stages(state: _State, out_dir: Path, stores_path: Path) -> Path:
     if finished("collect"):
         leads = db.load_items(conn, rid, "collect", RawLead)
     else:
-        leads = await collect_stage.collect(ctx, stores_path)
+        leads = await collect_stage.collect(ctx, stores_path, catalogs=look.catalogs)
         db.save_items(conn, rid, "collect", leads, ids=[f"lead{i}" for i in range(len(leads))])
         _finish_stage(ctx, "collect")
 
